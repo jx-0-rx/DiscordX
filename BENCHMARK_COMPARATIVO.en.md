@@ -50,7 +50,7 @@ Source: `scripts/bench-official-vs-discordx.ps1` → `scripts/bench-v21-md-2026-
 | Task Manager RAM | 594 MB | 35 MB |
 | Windows-compressed memory (real RAM - Task Manager RAM) | 239 MB | 336 MB |
 
-Data from `docs/MEDICIONES.md`, one run at rest. It is the compressed memory Windows keeps for Discord, not the whole-PC `Memory Compression` process.
+Data from `docs/MEDICIONES.en.md`, one run at rest. It is the compressed memory Windows keeps for Discord, not the whole-PC `Memory Compression` process.
 
 ---
 
