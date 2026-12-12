@@ -1,4 +1,4 @@
-name: Publicar
+name: Publicar / Publish
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag a publicar (por ejemplo, v21.0.5)'
+        description: 'Tag a publicar (por ejemplo, v21.0.5) / Tag to publish (for example, v21.0.5)'
         required: true
         type: string
 
@@ -27,38 +27,38 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
-      - name: Comprobar versión del tag
+      - name: Comprobar versión del tag / Check tag version
         shell: pwsh
         run: |
           $ref = '${{ inputs.tag || github.ref_name }}'
           $version = $ref -replace '^v', ''
           $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($version -ne $pkg) { throw "El tag $ref no coincide con package.json ($pkg)." }
+          if ($version -ne $pkg) { throw "El tag $ref no coincide con package.json ($pkg). / Tag $ref does not match package.json ($pkg)." }
           "VERSION=$version" >> $env:GITHUB_ENV
 
-      - name: Compilar DiscordX.exe
+      - name: Compilar DiscordX.exe / Build DiscordX.exe
         run: npm run build:native
 
-      - name: Comprobar versión y ejecutable
+      - name: Comprobar versión y ejecutable / Check version and executable
         shell: pwsh
         run: |
           $exe = (Get-Item DiscordX.exe).VersionInfo.ProductVersion
-          if ($exe -ne $env:VERSION) { throw "El exe es $exe y el tag es $env:VERSION." }
+          if ($exe -ne $env:VERSION) { throw "El exe es $exe y el tag es $env:VERSION. / Exe is $exe and tag is $env:VERSION." }
           $hash = (Get-FileHash DiscordX.exe -Algorithm SHA256).Hash.ToLower()
           Set-Content -Path "SHA256SUMS.txt" -Value "$hash  DiscordX.exe" -Encoding utf8
           "HASH=$hash" >> $env:GITHUB_ENV
-          "Ejecutable correcto: $exe ($($hash.Substring(0, 12))...)"
+          "Ejecutable correcto / Executable OK: $exe ($($hash.Substring(0, 12))...)"
 
-      - name: Sin DLL externas
+      - name: Sin DLL externas / No external DLLs
         shell: pwsh
         run: |
           $dll = objdump -p DiscordX.exe | Select-String 'DLL Name: (.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
-          if (-not $dll) { throw 'No se pudo leer la lista de DLL' }
+          if (-not $dll) { throw 'No se pudo leer la lista de DLL / Could not read the DLL list' }
           $faltan = $dll | Where-Object { $_ -notlike 'api-ms-win-*' -and -not (Test-Path "$env:SystemRoot\System32\$_") }
-          if ($faltan) { throw "DiscordX.exe necesita DLL que Windows no trae: $($faltan -join ', ')" }
-          "Correcto: $($dll.Count) DLL, todas de Windows"
+          if ($faltan) { throw "DiscordX.exe necesita DLL que Windows no trae: $($faltan -join ', ') / DiscordX.exe needs DLLs Windows does not ship: $($faltan -join ', ')" }
+          "Correcto / OK: $($dll.Count) DLL, todas de Windows / all from Windows"
 
-      - name: Crear o actualizar el release
+      - name: Crear o actualizar el release / Create or update the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -125,7 +125,7 @@ jobs:
           Set-Content -Path $notes -Value $body -Encoding utf8
           gh release view "v$version" 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
-            Write-Host "El release ya existe: se actualiza el ejecutable."
+            Write-Host "El release ya existe: se actualiza el ejecutable. / Release already exists: updating the executable."
             gh release upload "v$version" DiscordX.exe SHA256SUMS.txt --clobber
             gh release edit "v$version" --notes-file $notes
           } else {

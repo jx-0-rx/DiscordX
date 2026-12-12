@@ -1,4 +1,4 @@
-name: Comprobaciones
+name: Comprobaciones / Checks
 
 on:
   push:
@@ -20,25 +20,25 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Compilar DiscordX.exe
+      - name: Compilar DiscordX.exe / Build DiscordX.exe
         run: npm run build:native
 
-      - name: Versión del ejecutable
+      - name: Versión del ejecutable / Executable version
         shell: pwsh
         run: |
           $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $exe = (Get-Item DiscordX.exe).VersionInfo.ProductVersion
-          if ($exe -ne $pkg) { throw "El exe es $exe y package.json es $pkg" }
-          "Correcto: $exe"
+          if ($exe -ne $pkg) { throw "El exe es $exe y package.json es $pkg / Exe is $exe and package.json is $pkg" }
+          "Correcto / OK: $exe"
 
-      - name: Sin DLL externas
+      - name: Sin DLL externas / No external DLLs
         shell: pwsh
         run: |
           $dll = objdump -p DiscordX.exe | Select-String 'DLL Name: (.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
-          if (-not $dll) { throw 'No se pudo leer la lista de DLL' }
+          if (-not $dll) { throw 'No se pudo leer la lista de DLL / Could not read the DLL list' }
           $faltan = $dll | Where-Object { $_ -notlike 'api-ms-win-*' -and -not (Test-Path "$env:SystemRoot\System32\$_") }
-          if ($faltan) { throw "DiscordX.exe necesita DLL que Windows no trae: $($faltan -join ', ')" }
-          "Correcto: $($dll.Count) DLL, todas de Windows"
+          if ($faltan) { throw "DiscordX.exe necesita DLL que Windows no trae: $($faltan -join ', ') / DiscordX.exe needs DLLs Windows does not ship: $($faltan -join ', ')" }
+          "Correcto / OK: $($dll.Count) DLL, todas de Windows / all from Windows"
 
       - uses: actions/upload-artifact@v7
         with:

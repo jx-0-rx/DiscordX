@@ -1,8 +1,8 @@
 <p align="center"><sub><a href="README.md">Español</a> · <b>English</b></sub></p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/portada-oscuro.svg">
-  <img src="assets/portada-claro.svg" alt="DiscordX: the same Discord, with less RAM. 833 MB without DiscordX, 371 MB with DiscordX.">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/portada-oscuro-en.svg">
+  <img src="assets/portada-claro-en.svg" alt="DiscordX: the same Discord, with less RAM. 833 MB without DiscordX, 371 MB with DiscordX.">
 </picture>
 
 <p align="center">
@@ -58,7 +58,7 @@ It pays off if you have about 12 GB or more and want to leave RAM free for other
 <sub>Measured on a single PC with 12 GB of RAM and 16 threads, one run per test: yours will be different. PageFile is what is freed when Discord closes. Compressed memory is what Windows keeps for Discord: real RAM minus Task Manager RAM. It is not the whole-PC Memory Compression process. Task Manager will show a much lower idle figure, 20 to 50 MB, because it does not count the memory Windows keeps compressed. <a href="docs/MEDICIONES.en.md">How it was measured</a>.</sub>
 
 <p align="center">
-  <img src="assets/captura-administrador-tareas.png" alt="Task Manager: Discord 594 MB; with DiscordX 35 MB." width="720">
+  <img src="assets/captura-administrador-tareas-en.png" alt="Task Manager: Discord 594 MB; with DiscordX 35 MB." width="720">
 </p>
 
 <sub>Task Manager: 594 MB without DiscordX / 35 MB with DiscordX. Real RAM, including compressed memory, is 833 / 371 MB.</sub>
@@ -66,7 +66,7 @@ It pays off if you have about 12 GB or more and want to leave RAM free for other
 ## How it works
 
 <p align="center">
-  <img src="assets/como-funciona-dxa.png" alt="DXA compares the cost of leaving memory occupied and the cost of freeing it; it only frees it when it pays off." width="720">
+  <img src="assets/como-funciona-dxa-en.png" alt="DXA compares the cost of leaving memory occupied and the cost of freeing it; it only frees it when it pays off." width="720">
 </p>
 
 `DiscordX.exe` is a native C++ (Win32) launcher. It does not use Electron, .NET or Node. It opens an instance of the official Discord with its own data, measures how much it costs to free its memory, and governs it. The Discord you open from its own shortcut stays separate and is not touched.
