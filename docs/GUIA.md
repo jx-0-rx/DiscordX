@@ -29,6 +29,9 @@ Sí. DiscordX abre su propia instancia con datos separados; el Discord oficial u
 **¿Envía datos?**
 No. Lo que aprende y sus registros se quedan en `%APPDATA%\DiscordX`.
 
+**¿En qué idioma está?**
+En español e inglés. Detecta el idioma de Windows; cámbialo en la bandeja (**Idioma / Language**) o con `--lang=es` / `--lang=en`.
+
 **¿Cómo funciona?**
 Compara cuánto cuesta vaciar la memoria de Discord y cuánto cuesta dejarla ocupada, y la vacía cuando compensa. Windows guarda comprimida la parte que aún hace falta. El código está en [`discordx-native.cpp`](../src/launcher/discordx-native.cpp).
 

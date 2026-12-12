@@ -1,7 +1,7 @@
 {
   "name": "discordx",
   "productName": "DiscordX",
-  "version": "21.0.4",
+  "version": "21.0.5",
   "license": "MIT",
   "description": "Abre el Discord oficial de Windows y libera la memoria que no usa. No oficial.",
   "scripts": {
