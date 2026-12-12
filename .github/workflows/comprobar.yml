@@ -1,0 +1,46 @@
+name: Comprobaciones
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nativo:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compilar DiscordX.exe
+        run: npm run build:native
+
+      - name: Versión del ejecutable
+        shell: pwsh
+        run: |
+          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $exe = (Get-Item DiscordX.exe).VersionInfo.ProductVersion
+          if ($exe -ne $pkg) { throw "El exe es $exe y package.json es $pkg" }
+          "Correcto: $exe"
+
+      - name: Sin DLL externas
+        shell: pwsh
+        run: |
+          $dll = objdump -p DiscordX.exe | Select-String 'DLL Name: (.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
+          if (-not $dll) { throw 'No se pudo leer la lista de DLL' }
+          $faltan = $dll | Where-Object { $_ -notlike 'api-ms-win-*' -and -not (Test-Path "$env:SystemRoot\System32\$_") }
+          if ($faltan) { throw "DiscordX.exe necesita DLL que Windows no trae: $($faltan -join ', ')" }
+          "Correcto: $($dll.Count) DLL, todas de Windows"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: DiscordX-${{ github.sha }}
+          path: DiscordX.exe

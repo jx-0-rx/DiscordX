@@ -1,0 +1,112 @@
+﻿{
+    "discordx":  [
+                     "=== DiscordX (DXA v21 Nativo C++) ===",
+                     "  Boot R1: first_proc=137ms | window_visible=893ms",
+                     "  Boot R2: first_proc=103ms | window_visible=889ms",
+                     {
+                         "click_latency":  {
+                                               "p95_ms":  1.3,
+                                               "p50_ms":  0.11,
+                                               "max_ms":  1.3,
+                                               "avg_ms":  0.19
+                                           },
+                         "discord_browse_down_mbps":  0.138,
+                         "ping_discord_com":  {
+                                                  "jitter_ms":  0.79,
+                                                  "samples":  20,
+                                                  "min_ms":  9,
+                                                  "max_ms":  11,
+                                                  "avg_ms":  10.5
+                                              },
+                         "discord_browse_up_mbps":  0.129,
+                         "ram_after_test_mb":  29,
+                         "button_modal_latency":  {
+                                                      "p95_ms":  0.26,
+                                                      "p50_ms":  0.15,
+                                                      "max_ms":  0.26,
+                                                      "avg_ms":  0.15
+                                                  },
+                         "boot_first_proc_avg_ms":  120,
+                         "client":  "DiscordX (DXA v21 Nativo C++)",
+                         "message_load_latency":  {
+                                                      "p95_ms":  0.48,
+                                                      "p50_ms":  0.37,
+                                                      "max_ms":  0.48,
+                                                      "avg_ms":  0.39
+                                                  },
+                         "boot_window_rounds_ms":  [
+                                                       893,
+                                                       889
+                                                   ],
+                         "loaded_network":  {
+                                                "down_mbps":  159.91,
+                                                "up_mbps":  45.97,
+                                                "down_loaded_ping_ms":  9,
+                                                "up_loaded_ping_ms":  9.5
+                                            },
+                         "boot_window_visible_avg_ms":  891,
+                         "perceived_ui_latency":  {
+                                                      "p95_ms":  0.35,
+                                                      "p50_ms":  0.2,
+                                                      "max_ms":  0.35,
+                                                      "avg_ms":  0.19
+                                                  }
+                     }
+                 ],
+    "timestamp":  "2026-12-11T06:12:34.2487001-08:00",
+    "note":  "Todos los PIDs de Discord/Update/DiscordX cerrados antes de cada ronda. IS_ADMIN=False",
+    "oficial":  [
+                    "=== Discord Oficial ===",
+                    "  Boot R1: first_proc=445ms | window_visible=1352ms",
+                    "  Boot R2: first_proc=353ms | window_visible=1207ms",
+                    {
+                        "click_latency":  {
+                                              "p95_ms":  1.36,
+                                              "p50_ms":  1.17,
+                                              "max_ms":  1.36,
+                                              "avg_ms":  1.15
+                                          },
+                        "discord_browse_down_mbps":  0.607,
+                        "ping_discord_com":  {
+                                                 "jitter_ms":  0.05,
+                                                 "samples":  20,
+                                                 "min_ms":  10,
+                                                 "max_ms":  11,
+                                                 "avg_ms":  10.05
+                                             },
+                        "discord_browse_up_mbps":  0.195,
+                        "ram_after_test_mb":  811.5,
+                        "button_modal_latency":  {
+                                                     "p95_ms":  0.28,
+                                                     "p50_ms":  0.14,
+                                                     "max_ms":  0.28,
+                                                     "avg_ms":  0.15
+                                                 },
+                        "boot_first_proc_avg_ms":  399,
+                        "client":  "Discord Oficial",
+                        "message_load_latency":  {
+                                                     "p95_ms":  21.04,
+                                                     "p50_ms":  0.43,
+                                                     "max_ms":  21.04,
+                                                     "avg_ms":  2.99
+                                                 },
+                        "boot_window_rounds_ms":  [
+                                                      1352,
+                                                      1207
+                                                  ],
+                        "loaded_network":  {
+                                               "down_mbps":  92.57,
+                                               "up_mbps":  63.11,
+                                               "down_loaded_ping_ms":  8.86,
+                                               "up_loaded_ping_ms":  8.8
+                                           },
+                        "boot_window_visible_avg_ms":  1280,
+                        "perceived_ui_latency":  {
+                                                     "p95_ms":  20.9,
+                                                     "p50_ms":  0.21,
+                                                     "max_ms":  20.9,
+                                                     "avg_ms":  1.5
+                                                 }
+                    }
+                ]
+}

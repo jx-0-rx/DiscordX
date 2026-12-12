@@ -1,0 +1,99 @@
+name: Publicar
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag a publicar (por ejemplo, v21.0.4)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publicar-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Comprobar versión del tag
+        shell: pwsh
+        run: |
+          $ref = '${{ inputs.tag || github.ref_name }}'
+          $version = $ref -replace '^v', ''
+          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($version -ne $pkg) { throw "El tag $ref no coincide con package.json ($pkg)." }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Compilar DiscordX.exe
+        run: npm run build:native
+
+      - name: Comprobar versión y ejecutable
+        shell: pwsh
+        run: |
+          $exe = (Get-Item DiscordX.exe).VersionInfo.ProductVersion
+          if ($exe -ne $env:VERSION) { throw "El exe es $exe y el tag es $env:VERSION." }
+          $hash = (Get-FileHash DiscordX.exe -Algorithm SHA256).Hash.ToLower()
+          "HASH=$hash" >> $env:GITHUB_ENV
+          "Ejecutable correcto: $exe ($($hash.Substring(0, 12))...)"
+
+      - name: Sin DLL externas
+        shell: pwsh
+        run: |
+          $dll = objdump -p DiscordX.exe | Select-String 'DLL Name: (.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
+          if (-not $dll) { throw 'No se pudo leer la lista de DLL' }
+          $faltan = $dll | Where-Object { $_ -notlike 'api-ms-win-*' -and -not (Test-Path "$env:SystemRoot\System32\$_") }
+          if ($faltan) { throw "DiscordX.exe necesita DLL que Windows no trae: $($faltan -join ', ')" }
+          "Correcto: $($dll.Count) DLL, todas de Windows"
+
+      - name: Crear o actualizar el release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = $env:VERSION
+          $body = @"
+          **DiscordX $version**
+
+          ### Descargar
+
+          Descarga <code>DiscordX.exe</code> y ábrelo. Si no tienes Discord, lo descarga de <code>discord.com</code> y lo instala.
+
+          Windows puede mostrar un aviso de SmartScreen porque el ejecutable no está firmado.
+
+          ### Requisitos
+
+          - Windows 10 u 11 de 64 bits.
+          - Unos 12 GB de RAM o más para que compense. Con 8 GB y la memoria llena, no ayudó.
+
+          ### Verificación
+
+          SHA-256 de <code>DiscordX.exe</code>:
+
+              $env:HASH
+
+          [Guía](https://github.com/jx-0-rx/DiscordX/blob/main/docs/GUIA.md) · [Mediciones](https://github.com/jx-0-rx/DiscordX/blob/main/docs/MEDICIONES.md)
+
+          <sub>Proyecto independiente, sin relación con Discord Inc.</sub>
+          "@
+          $notes = Join-Path $env:RUNNER_TEMP "notas-$version.md"
+          Set-Content -Path $notes -Value $body -Encoding utf8
+          gh release view "v$version" 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "El release ya existe: se actualiza el ejecutable."
+            gh release upload "v$version" DiscordX.exe --clobber
+            gh release edit "v$version" --notes-file $notes
+          } else {
+            gh release create "v$version" DiscordX.exe --title "DiscordX $version" --notes-file $notes --verify-tag
+          }

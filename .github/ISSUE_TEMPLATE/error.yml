@@ -1,0 +1,19 @@
+name: Algo no funciona
+description: Cuéntanos un fallo
+title: "[Error] "
+labels: [bug]
+body:
+  - type: textarea
+    id: que
+    attributes:
+      label: ¿Qué pasa?
+      description: Di también si ocurre con el Discord oficial, sin DiscordX. No incluyas mensajes ni datos privados.
+    validations:
+      required: true
+  - type: input
+    id: pc
+    attributes:
+      label: Versión de DiscordX y tu PC
+      placeholder: 21.0.4, Windows 11, Ryzen 5 5600, 16 GB de RAM
+    validations:
+      required: true

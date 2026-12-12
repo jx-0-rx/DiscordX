@@ -1,0 +1,13 @@
+{
+  "name": "discordx",
+  "productName": "DiscordX",
+  "version": "21.0.4",
+  "license": "MIT",
+  "description": "Abre el Discord oficial de Windows y libera la memoria que no usa. No oficial.",
+  "scripts": {
+    "build:native": "windres src/launcher/discordx.rc -O coff -o src/launcher/discordx.res && g++ -O2 -mwindows -s -std=c++17 src/launcher/discordx-native.cpp src/launcher/discordx.res -o DiscordX.exe -lpsapi -liphlpapi -lshell32 -lole32 -luuid -ladvapi32 -luser32 -lgdi32 -lntdll -lwinhttp -lcomctl32 -lwintrust -lcrypt32 -lshlwapi -lversion -static",
+    "bench:ab": "powershell -ExecutionPolicy Bypass -File scripts/bench-official-vs-discordx.ps1",
+    "bench:stress": "powershell -ExecutionPolicy Bypass -File scripts/bench-stress-ab.ps1",
+    "bench:latency": "powershell -ExecutionPolicy Bypass -File scripts/bench-latency-boot-net.ps1"
+  }
+}

@@ -1,0 +1,43 @@
+# Dependencies & builds
+node_modules/
+dist/
+DiscordX.exe
+
+# Logs & temporary files
+*.log
+*.jsonl
+*.tmp
+*.res
+.DS_Store
+Thumbs.db
+
+# Local backups & media/3D renders
+backup-*/
+_vfx_real/
+*.mp4
+*.blend
+*.blend1
+*.exr
+
+# Pruebas antiguas (solo en local)
+scripts/bench-v10-*.json
+scripts/bench-v11-*.json
+scripts/bench-stress-ab-results*.json
+scripts/bench-stress-ab-v11-*.json
+scripts/bench-stress-ab-v12-1-*.json
+scripts/bench-stress-ab-v12-2-*.json
+scripts/bench-stress-ab-v12-5mejoras.json
+scripts/bench-estres-total-*.csv
+scripts/bench-estres-total-*.json
+scripts/gym-discord-deep.ps1
+
+# Experimentos y resultados locales (los publicados son los que cita BENCHMARK_COMPARATIVO.md)
+dxa-sin-windows/
+scripts/dxa-v8-pruebas/
+scripts/resultados-*/
+scripts/*.patch
+scripts/bench-fix-ab-*
+scripts/bench-opt-ab*
+scripts/bench-f64982a-*
+scripts/bench-*-2026-12-08.json
+scripts/bench-*-2026-12-10.json

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Preguntas, ideas y resultados
+    url: https://github.com/jx-0-rx/DiscordX/discussions
+    about: Para dudas generales, propuestas o enseñar cuánto te ahorra, usa Discussions.
+  - name: Problema de seguridad
+    url: https://github.com/jx-0-rx/DiscordX/security/policy
+    about: Si has encontrado una vulnerabilidad, sigue la política de seguridad.

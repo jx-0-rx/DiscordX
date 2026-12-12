@@ -1,0 +1,68 @@
+﻿{
+    "timestamp":  "2026-12-11 06:10:09",
+    "load":  "8 hilos CPU + 500 MB lastre RAM + rafagas de scroll",
+    "official":  {
+                     "system":  {
+                                    "compMB":  1126.1,
+                                    "compDeltaMB":  11.6,
+                                    "diskWriteMB":  0.1,
+                                    "pagefileMB":  843
+                                },
+                     "name":  "Discord Oficial",
+                     "activeStress":  {
+                                          "avgRamMB":  582,
+                                          "peakRamMB":  635.6,
+                                          "commitMB":  776,
+                                          "minFreePCMB":  914,
+                                          "cpuPct":  9.5,
+                                          "faultsPerSec":  992,
+                                          "jitterAvgMs":  10.62,
+                                          "jitterMaxMs":  11.56
+                                      },
+                     "bgStress":  {
+                                      "ramMB":  563.9,
+                                      "commitMB":  754.9,
+                                      "freePCMB":  954,
+                                      "cpuPct":  2.5,
+                                      "faultsPerSec":  558
+                                  },
+                     "restoreStress":  {
+                                           "ramMB":  556.5,
+                                           "commitMB":  758.4,
+                                           "cpuPct":  6.1,
+                                           "faultsPerSec":  1195
+                                       }
+                 },
+    "discordx":  {
+                     "system":  {
+                                    "compMB":  1262,
+                                    "compDeltaMB":  -174.1,
+                                    "diskWriteMB":  8.6,
+                                    "pagefileMB":  847
+                                },
+                     "name":  "DiscordX Actual (DXA v21)",
+                     "activeStress":  {
+                                          "avgRamMB":  14.9,
+                                          "peakRamMB":  22.3,
+                                          "commitMB":  789.6,
+                                          "minFreePCMB":  1336,
+                                          "cpuPct":  14.3,
+                                          "faultsPerSec":  18630,
+                                          "jitterAvgMs":  10.6,
+                                          "jitterMaxMs":  11.09
+                                      },
+                     "bgStress":  {
+                                      "ramMB":  16.6,
+                                      "commitMB":  773.3,
+                                      "freePCMB":  1508,
+                                      "cpuPct":  4,
+                                      "faultsPerSec":  7868
+                                  },
+                     "restoreStress":  {
+                                           "ramMB":  38,
+                                           "commitMB":  769.2,
+                                           "cpuPct":  17,
+                                           "faultsPerSec":  21562
+                                       }
+                 }
+}

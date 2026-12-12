@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="60 26 650 264" width="650" height="264" role="img" aria-labelledby="t d" font-family="Segoe UI,system-ui,-apple-system,Helvetica,Arial,sans-serif">
+<title id="t">DiscordX: el mismo Discord, con menos RAM</title>
+<desc id="d">Memoria que ocupa Discord en reposo: 833 MB sin DiscordX y 371 MB con DiscordX.</desc>
+<text x="60" y="72" font-size="46" font-weight="700" letter-spacing="-1.2" fill="#f0f6fc">Discord<tspan fill="#f0525d">X</tspan></text>
+<text x="60" y="106" font-size="19" fill="#9198a1">El mismo Discord, con menos RAM.</text>
+<text x="60" y="168" font-size="14" fill="#9198a1">RAM en reposo, sin DiscordX</text>
+<path d="M60 178h555a5 5 0 0 1 5 5v8a5 5 0 0 1 -5 5h-555z" fill="#484f58"/>
+<text x="634" y="193" font-size="17" font-weight="600" fill="#f0f6fc">833 MB</text>
+<text x="60" y="228" font-size="14" fill="#9198a1">Con DiscordX</text>
+<path d="M60 238h244a5 5 0 0 1 5 5v8a5 5 0 0 1 -5 5h-244z" fill="#f0525d"/>
+<text x="323" y="253" font-size="17" font-weight="600" fill="#f0f6fc">371 MB</text>
+</svg>

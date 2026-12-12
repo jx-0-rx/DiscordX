@@ -1,0 +1,72 @@
+{
+  "fecha": "2026-12-11",
+  "compilacion": "v21",
+  "pc": {
+    "so": "Windows 11 x64",
+    "cpu": "Ryzen AI 7 350",
+    "hilos": 16,
+    "ram_gb": 11.8
+  },
+  "metodo": "90 s de scroll, 40 s de reposo y cierre. ram_real_mb = memoria en uso del PC en reposo menos la que queda 5 s despues de cerrar Discord; incluye lo comprimido. Una ronda por caso.",
+  "sin_dxa": {
+    "nota": "Misma compilacion con DXA apagado",
+    "en_uso_reposo_mb": 10786,
+    "en_uso_tras_cerrar_mb": 9883,
+    "ram_real_mb": 903,
+    "fps": 54.1,
+    "fases": [
+      {
+        "situacion": "scroll",
+        "ram_adm_tareas_mb": 891,
+        "cpu_un_nucleo": {
+          "discord": 90.9,
+          "discordx": 0.1,
+          "compresion_windows": 9.0
+        },
+        "cpu_total_pc_pct": 6.2
+      },
+      {
+        "situacion": "reposo",
+        "ram_adm_tareas_mb": 638,
+        "cpu_un_nucleo": {
+          "discord": 2.8,
+          "discordx": 0.0,
+          "compresion_windows": 0.1
+        },
+        "cpu_total_pc_pct": 0.2
+      }
+    ]
+  },
+  "con_dxa": {
+    "en_uso_reposo_mb": 10186,
+    "en_uso_tras_cerrar_mb": 9818,
+    "ram_real_mb": 368,
+    "fps": 53.8,
+    "fases": [
+      {
+        "situacion": "scroll",
+        "ram_adm_tareas_mb": 286,
+        "cpu_un_nucleo": {
+          "discord": 95.8,
+          "discordx": 2.9,
+          "compresion_windows": 39.5
+        },
+        "cpu_total_pc_pct": 8.6
+      },
+      {
+        "situacion": "reposo",
+        "ram_adm_tareas_mb": 51,
+        "cpu_un_nucleo": {
+          "discord": 10.5,
+          "discordx": 2.2,
+          "compresion_windows": 21.7
+        },
+        "cpu_total_pc_pct": 2.1
+      }
+    ]
+  },
+  "otra_ronda_con_dxa": {
+    "ram_real_mb": 333,
+    "ram_adm_tareas_mb_scroll": 283
+  }
+}
