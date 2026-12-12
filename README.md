@@ -8,9 +8,9 @@
 <p align="center">
   <a href="https://github.com/jx-0-rx/DiscordX/releases/latest"><img alt="Última versión" src="https://img.shields.io/github/v/release/jx-0-rx/DiscordX?label=versi%C3%B3n&color=5865F2"></a>
   <a href="https://github.com/jx-0-rx/DiscordX/actions/workflows/comprobar.yml"><img alt="Comprobaciones" src="https://github.com/jx-0-rx/DiscordX/actions/workflows/comprobar.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="Licencia MIT" src="https://img.shields.io/github/license/jx-0-rx/DiscordX?color=5865F2"></a>
+  <a href="LICENSE"><img alt="Licencia MIT" src="https://img.shields.io/github/license/jx-0-rx/DiscordX?label=licencia&color=5865F2"></a>
   <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?logo=windows&logoColor=white">
-  <a href="https://github.com/jx-0-rx/DiscordX/releases"><img alt="Descargas" src="https://img.shields.io/github/downloads/jx-0-rx/DiscordX/total?color=5865F2"></a>
+  <a href="https://github.com/jx-0-rx/DiscordX/releases"><img alt="Descargas" src="https://img.shields.io/github/downloads/jx-0-rx/DiscordX/total?label=descargas&color=5865F2"></a>
 </p>
 
 <p align="center">
