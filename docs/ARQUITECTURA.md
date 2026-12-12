@@ -1,3 +1,5 @@
+**Español** · [English](ARQUITECTURA.en.md)
+
 # Arquitectura
 
 DiscordX es un único ejecutable nativo en C++17/Win32. No usa Electron, .NET ni Node. Este documento resume las piezas principales y dónde vive cada cosa.
@@ -65,7 +67,7 @@ npm run build:native
 ```
 
 - `.github/workflows/comprobar.yml` compila, comprueba la versión y que no haya DLL externas.
-- `.github/workflows/publicar.yml` se dispara con un tag `v*`: compila, verifica y adjunta `DiscordX.exe` al release.
+- `.github/workflows/publicar.yml` se dispara con un tag `v*`: compila, verifica y adjunta `DiscordX.exe` y `SHA256SUMS.txt` al release.
 - El release publica el SHA-256 del ejecutable.
 
 ## Seguridad

@@ -1,3 +1,5 @@
+<p align="center"><sub><b>Español</b> · <a href="README.en.md">English</a></sub></p>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/portada-oscuro.svg">
   <img src="assets/portada-claro.svg" alt="DiscordX: el mismo Discord, con menos RAM. 833 MB sin DiscordX, 371 MB con DiscordX.">

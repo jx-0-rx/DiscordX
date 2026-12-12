@@ -1,3 +1,5 @@
+**Español** · [English](CONTRIBUTING.en.md)
+
 # Participar
 
 **Lo que más ayuda es probarlo en otro PC** y [contar qué tal](https://github.com/jx-0-rx/DiscordX/issues/new/choose), también si va peor. Hasta ahora todo se ha medido en uno solo.

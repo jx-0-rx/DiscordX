@@ -91,6 +91,35 @@ jobs:
           [Guía](https://github.com/jx-0-rx/DiscordX/blob/main/docs/GUIA.md) · [Mediciones](https://github.com/jx-0-rx/DiscordX/blob/main/docs/MEDICIONES.md)
 
           <sub>Proyecto independiente, sin relación con Discord Inc.</sub>
+
+          ---
+
+          **DiscordX $version** (English)
+
+          ### Download
+
+          Download <code>DiscordX.exe</code> and open it. If you do not have Discord, it downloads it from <code>discord.com</code> and installs it.
+
+          Windows may show SmartScreen because the executable is not signed.
+
+          ### Requirements
+
+          - Windows 10 or 11, 64-bit.
+          - About 12 GB of RAM or more for it to pay off. With 8 GB and full memory, it did not help.
+
+          ### Language
+
+          The UI is in Spanish and English. It detects the Windows language; change it in the tray (Idioma / Language) or with <code>--lang=es</code> / <code>--lang=en</code>.
+
+          ### Verification
+
+          SHA-256 of <code>DiscordX.exe</code>:
+
+              $env:HASH
+
+          [Guide](https://github.com/jx-0-rx/DiscordX/blob/main/docs/GUIA.en.md) · [Measurements](https://github.com/jx-0-rx/DiscordX/blob/main/docs/MEDICIONES.en.md)
+
+          <sub>Independent project, not affiliated with Discord Inc.</sub>
           "@
           $notes = Join-Path $env:RUNNER_TEMP "notas-$version.md"
           Set-Content -Path $notes -Value $body -Encoding utf8

@@ -1,3 +1,5 @@
+**Español** · [English](SECURITY.en.md)
+
 # Seguridad
 
 ## Informar de un fallo

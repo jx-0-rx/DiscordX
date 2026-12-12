@@ -1,3 +1,5 @@
+**Español** · [English](GUIA.en.md)
+
 # Guía
 
 ## Usarlo
