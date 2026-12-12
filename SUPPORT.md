@@ -1,3 +1,5 @@
+**Español** · [English](SUPPORT.en.md)
+
 # Soporte
 
 - **Dudas, ideas o resultados:** usa [Discussions](https://github.com/jx-0-rx/DiscordX/discussions).

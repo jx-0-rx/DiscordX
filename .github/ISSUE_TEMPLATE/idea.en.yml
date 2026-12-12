@@ -1,0 +1,11 @@
+name: Idea (English)
+description: Suggest an improvement
+title: "[Idea] "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you improve and why?
+    validations:
+      required: true

@@ -1,3 +1,5 @@
+**Español** · [English](MEDICIONES.en.md)
+
 # Mediciones
 
 Se abre Discord, se hace scroll durante 60 segundos, se deja quieto 40, se vuelve a usar 5, se deja quieto otros 40 y se cierra. "Sin DXA" es el mismo programa con la parte que libera memoria apagada.

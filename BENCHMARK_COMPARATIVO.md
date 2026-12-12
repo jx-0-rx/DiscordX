@@ -1,3 +1,5 @@
+**Español** · [English](BENCHMARK_COMPARATIVO.en.md)
+
 # Informe Comparativo Actual: DiscordX (`DXA v21` Nativo C++17 — Aislado por Job Object) vs. Discord Oficial vs. Discord Phoenix (Demo)
 
 **Fecha:** 11 de diciembre de 2026 (los **3 benchmarks** re-ejecutados hoy, una ronda por prueba, sobre el binario único nativo C++17 **`DiscordX.exe`**, **`DXA v21`**)<br>
