@@ -42,6 +42,10 @@ DiscordX.exe
 - El monitor enseña RAM privada, commit, RAM propia de DiscordX y el total del compresor.
 - **Cerrar el Discord de DiscordX** solo cierra la instancia gobernada.
 
+## Idioma
+
+La interfaz está en español e inglés. Al arrancar detecta el idioma de Windows; la elección se guarda en `%APPDATA%\DiscordX\lang.txt`. `--lang=es|en` fuerza el idioma en esa ejecución y la bandeja tiene **Idioma / Language** para cambiarlo.
+
 ## Datos y privacidad
 
 - Registros y aprendizaje: `%APPDATA%\DiscordX`.

@@ -76,6 +76,11 @@ static std::wstring GetAppVersion() {
   return out;
 }
 
+static bool g_english = false;
+static const wchar_t* Tr(const wchar_t* es, const wchar_t* en) {
+  return g_english ? en : es;
+}
+
 // Constants
 static constexpr DWORD WM_TRAYICON = WM_APP + 1;
 static constexpr UINT_PTR TIMER_DXA = 1;
@@ -91,6 +96,8 @@ static constexpr int IDM_OPEN_LOG = 1008;
 static constexpr int IDM_CLOSE_DISCORD = 1009;
 static constexpr int IDM_EXIT = 1010;
 static constexpr int IDM_OPEN_OFFICIAL = 1011;
+static constexpr int IDM_LANG_ES = 1012;
+static constexpr int IDM_LANG_EN = 1013;
 
 static constexpr int PAGEIN_BATCH_PAGES = 4096;
 static constexpr DWORD PAGE_NOCACHE_OR_WC = PAGE_NOCACHE | PAGE_WRITECOMBINE;
@@ -276,6 +283,26 @@ static std::wstring GetDataDir() {
   std::wstring dir = std::wstring(p) + L"\\DiscordX";
   CreateDirectoryW(dir.c_str(), nullptr);
   return dir;
+}
+
+static void LoadLanguage(const std::string &cmd) {
+  if (cmd.find("--lang=en") != std::string::npos) { g_english = true; return; }
+  if (cmd.find("--lang=es") != std::string::npos) { g_english = false; return; }
+
+  std::ifstream f((GetDataDir() + L"\\lang.txt").c_str(), std::ios::binary);
+  if (f) {
+    std::string value;
+    std::getline(f, value);
+    if (value == "en") { g_english = true; return; }
+    if (value == "es") { g_english = false; return; }
+  }
+
+  g_english = PRIMARYLANGID(GetUserDefaultUILanguage()) != LANG_SPANISH;
+}
+
+static void SaveLanguage() {
+  std::ofstream f((GetDataDir() + L"\\lang.txt").c_str(), std::ios::binary | std::ios::trunc);
+  if (f) f << (g_english ? "en" : "es");
 }
 
 // Datos de la instancia de Discord que gobierna DiscordX. Van aparte de los del
@@ -1199,14 +1226,14 @@ namespace DiscordSetup {
         if (result != RUNNING) { DestroyWindow(w); return 0; }
         wchar_t t[128];
         if (installing) {
-          wcscpy(t, L"Instalando Discord...");
+          wcscpy(t, Tr(L"Instalando Discord...", L"Installing Discord..."));
           EnableWindow(button, FALSE);
           SendMessageW(bar, PBM_SETPOS, 100, 0);
         } else if (total > 0) {
-          _snwprintf(t, 128, L"Descargando Discord: %.0f de %.0f MB", got / 1048576.0, total / 1048576.0);
+          _snwprintf(t, 128, Tr(L"Descargando Discord: %.0f de %.0f MB", L"Downloading Discord: %.0f of %.0f MB"), got / 1048576.0, total / 1048576.0);
           SendMessageW(bar, PBM_SETPOS, (WPARAM)(got * 100 / total), 0);
-        } else if (got > 0) _snwprintf(t, 128, L"Descargando Discord: %.0f MB", got / 1048576.0);
-        else wcscpy(t, L"Conectando con discord.com...");
+        } else if (got > 0) _snwprintf(t, 128, Tr(L"Descargando Discord: %.0f MB", L"Downloading Discord: %.0f MB"), got / 1048576.0);
+        else wcscpy(t, Tr(L"Conectando con discord.com...", L"Connecting to discord.com..."));
         wchar_t old[128] = {}; GetWindowTextW(label, old, 128);
         if (wcscmp(old, t) != 0) SetWindowTextW(label, t);
         return 0;
@@ -1238,9 +1265,9 @@ namespace DiscordSetup {
     int W = rc.right - rc.left, H = rc.bottom - rc.top;
     HWND w = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"DiscordX", style, (GetSystemMetrics(SM_CXSCREEN) - W) / 2,
                              (GetSystemMetrics(SM_CYSCREEN) - H) / 2, W, H, nullptr, nullptr, hi, nullptr);
-    label = CreateWindowExW(0, L"STATIC", L"Conectando con discord.com...", WS_CHILD | WS_VISIBLE, 20, 18, 360, 20, w, nullptr, hi, nullptr);
+    label = CreateWindowExW(0, L"STATIC", Tr(L"Conectando con discord.com...", L"Connecting to discord.com..."), WS_CHILD | WS_VISIBLE, 20, 18, 360, 20, w, nullptr, hi, nullptr);
     bar = CreateWindowExW(0, PROGRESS_CLASSW, nullptr, WS_CHILD | WS_VISIBLE, 20, 46, 360, 14, w, nullptr, hi, nullptr);
-    button = CreateWindowExW(0, L"BUTTON", L"Cancelar", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 290, 80, 90, 30, w, (HMENU)(INT_PTR)IDCANCEL, hi, nullptr);
+    button = CreateWindowExW(0, L"BUTTON", Tr(L"Cancelar", L"Cancel"), WS_CHILD | WS_VISIBLE | WS_TABSTOP, 290, 80, 90, 30, w, (HMENU)(INT_PTR)IDCANCEL, hi, nullptr);
     NONCLIENTMETRICSW nm = {}; nm.cbSize = sizeof(nm);
     HFONT font = SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(nm), &nm, 0) ? CreateFontIndirectW(&nm.lfMessageFont) : nullptr;
     if (font) for (HWND h : { label, button }) SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
@@ -1269,14 +1296,21 @@ static bool InstallOfficialDiscordIfMissing() {
     r = DiscordSetup::RunOnce();
     LogRow("instalar", DiscordSetup::NAMES[r]);
     if (r == DiscordSetup::DONE || r == DiscordSetup::CANCELLED) break;
-    const wchar_t *why = L"Discord no respondió como se esperaba. Prueba dentro de un rato.";
-    if (r == DiscordSetup::NO_CONNECTION) why = L"No se pudo conectar con Discord. Comprueba tu conexión a internet.";
-    else if (r == DiscordSetup::BLOCKED) why = L"Esta red bloquea o intercepta la conexión con Discord. Suele pasar en redes de "
-                                               L"trabajo o escuela.\n\nConéctate a otra red y pulsa Reintentar.";
-    else if (r == DiscordSetup::BAD_SIGNATURE) why = L"El archivo descargado no está firmado por Discord, asi que no se ha abierto.";
-    else if (r == DiscordSetup::NO_DISK) why = L"No se pudo guardar el instalador. Comprueba que quede espacio en el disco.";
-    else if (r == DiscordSetup::NOT_INSTALLED) why = L"El instalador de Discord no terminó bien.";
-    std::wstring msg = std::wstring(L"No se pudo instalar Discord.\n\n") + why;
+    const wchar_t *why = Tr(L"Discord no respondió como se esperaba. Prueba dentro de un rato.",
+                            L"Discord did not respond as expected. Try again later.");
+    if (r == DiscordSetup::NO_CONNECTION) why = Tr(L"No se pudo conectar con Discord. Comprueba tu conexión a internet.",
+                                                   L"Could not connect to Discord. Check your internet connection.");
+    else if (r == DiscordSetup::BLOCKED) why = Tr(L"Esta red bloquea o intercepta la conexión con Discord. Suele pasar en redes de "
+                                                 L"trabajo o escuela.\n\nConéctate a otra red y pulsa Reintentar.",
+                                                 L"This network blocks or intercepts the connection to Discord. It usually happens on work or "
+                                                 L"school networks.\n\nConnect to another network and press Retry.");
+    else if (r == DiscordSetup::BAD_SIGNATURE) why = Tr(L"El archivo descargado no está firmado por Discord, asi que no se ha abierto.",
+                                                       L"The downloaded file is not signed by Discord, so it was not opened.");
+    else if (r == DiscordSetup::NO_DISK) why = Tr(L"No se pudo guardar el instalador. Comprueba que quede espacio en el disco.",
+                                                  L"Could not save the installer. Check that there is free disk space.");
+    else if (r == DiscordSetup::NOT_INSTALLED) why = Tr(L"El instalador de Discord no terminó bien.",
+                                                        L"The Discord installer did not finish correctly.");
+    std::wstring msg = std::wstring(Tr(L"No se pudo instalar Discord.\n\n", L"Could not install Discord.\n\n")) + why;
     if (MessageBoxW(nullptr, msg.c_str(), L"DiscordX", MB_RETRYCANCEL | MB_ICONWARNING | MB_SETFOREGROUND) != IDRETRY) break;
   }
   if (one) CloseHandle(one);
@@ -1697,12 +1731,21 @@ static void UpdateTooltip(double wsMB) {
   wchar_t buf[128];
   const std::wstring version = GetAppVersion();
   if (wsMB > 0) _snwprintf(buf, 128, L"DiscordX %s (DXA v21) | %.0f MB (%S)", version.c_str(), wsMB, g_currentState.c_str());
-  else _snwprintf(buf, 128, L"DiscordX %s (DXA v21) | Discord cerrado", version.c_str());
+  else _snwprintf(buf, 128, Tr(L"DiscordX %s (DXA v21) | Discord cerrado", L"DiscordX %s (DXA v21) | Discord closed"), version.c_str());
   if (g_lastTooltip == buf) return;
   g_lastTooltip = buf;
   wcsncpy(g_nid.szTip, buf, 127);
   g_nid.szTip[127] = 0;
   Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+}
+
+static void SetLanguage(bool english) {
+  if (g_english == english) return;
+  g_english = english;
+  SaveLanguage();
+  UpdateTooltip(g_lastPrivResMB > 0 ? g_lastPrivResMB : g_lastWsMB);
+  MessageBoxW(nullptr, Tr(L"Idioma cambiado a Español.", L"Language changed to English."),
+              L"DiscordX", MB_OK | MB_ICONINFORMATION);
 }
 
 static bool IsLaunchAtLoginEnabled() {
@@ -1752,7 +1795,8 @@ static bool InstallSelf(bool showMsg) {
   const std::wstring installDir = GetInstallDir();
   const std::wstring installedExe = GetInstalledExe();
   if (!EnsureDir(installDir)) {
-    MessageBoxW(nullptr, L"No se pudo crear la carpeta de instalación de DiscordX.",
+    MessageBoxW(nullptr, Tr(L"No se pudo crear la carpeta de instalación de DiscordX.",
+                            L"Could not create the DiscordX installation folder."),
                 L"DiscordX", MB_OK | MB_ICONERROR);
     return false;
   }
@@ -1764,7 +1808,8 @@ static bool InstallSelf(bool showMsg) {
       const DWORD error = GetLastError();
       wchar_t msg[512];
       _snwprintf(msg, 512,
-        L"No se pudo copiar DiscordX a:\n%s\n\nError %lu. Si ya hay una versión abierta, ciérrala y prueba otra vez.",
+        Tr(L"No se pudo copiar DiscordX a:\n%s\n\nError %lu. Si ya hay una versión abierta, ciérrala y prueba otra vez.",
+           L"Could not copy DiscordX to:\n%s\n\nError %lu. If a version is already open, close it and try again."),
         installedExe.c_str(), (unsigned long)error);
       MessageBoxW(nullptr, msg, L"DiscordX", MB_OK | MB_ICONERROR);
       return false;
@@ -1783,7 +1828,7 @@ static bool InstallSelf(bool showMsg) {
   std::wstring discordExe, discordDir;
   if (FindLatestDiscordExe(discordExe, discordDir)) {
     CreateShortcut(startDir + L"\\Discord sin DiscordX.lnk", discordExe, discordDir, discordExe,
-                   L"Discord oficial, sin DiscordX");
+                   Tr(L"Discord oficial, sin DiscordX", L"Official Discord, without DiscordX"));
   }
 
   HKEY k = nullptr;
@@ -1807,10 +1852,14 @@ static bool InstallSelf(bool showMsg) {
   }
 
   if (showMsg) {
-    const std::wstring msg = L"DiscordX " + GetAppVersion() + L" instalado en:\n" + installDir +
-      L"\n\n- Acceso directo en Escritorio y Menú Inicio.\n"
-      L"- DiscordX abre su propia instancia de Discord; el Discord oficial se abre aparte.\n"
-      L"- Si no tenías Discord, se instala ahora.";
+    const std::wstring msg = L"DiscordX " + GetAppVersion() +
+      Tr(L" instalado en:\n", L" installed in:\n") + installDir +
+      Tr(L"\n\n- Acceso directo en Escritorio y Menú Inicio.\n"
+         L"- DiscordX abre su propia instancia de Discord; el Discord oficial se abre aparte.\n"
+         L"- Si no tenías Discord, se instala ahora.",
+         L"\n\n- Desktop and Start Menu shortcuts.\n"
+         L"- DiscordX opens its own Discord instance; the official Discord opens separately.\n"
+         L"- If you did not have Discord, it is installed now.");
     MessageBoxW(nullptr, msg.c_str(), L"DiscordX", MB_OK | MB_ICONINFORMATION);
   }
   return true;
@@ -1832,8 +1881,10 @@ static void UninstallSelf(bool showMsg) {
   }
   if (showMsg) {
     MessageBoxW(nullptr,
-      L"DiscordX desinstalado.\n\n"
-      L"Los datos y registros quedan en %APPDATA%\\DiscordX. Puedes borrarlos a mano.",
+      Tr(L"DiscordX desinstalado.\n\n"
+         L"Los datos y registros quedan en %APPDATA%\\DiscordX. Puedes borrarlos a mano.",
+         L"DiscordX uninstalled.\n\n"
+         L"Data and logs remain in %APPDATA%\\DiscordX. You can delete them manually."),
       L"DiscordX", MB_OK | MB_ICONINFORMATION);
   }
 }
@@ -1869,9 +1920,10 @@ static void OptimizeDiscordDisk(bool showDialog) {
   if (showDialog) {
     wchar_t msg[512];
     _snwprintf(msg, 512,
-      L"Disco de Discord optimizado:\n- Carpetas frias comprimidas (NTFS): %d\n- Code Cache, GPUCache y binarios app-* intactos sin comprimir (arranque rapido).",
+      Tr(L"Disco de Discord optimizado:\n- Carpetas frías comprimidas (NTFS): %d\n- Code Cache, GPUCache y binarios app-* intactos sin comprimir (arranque rápido).",
+         L"Discord disk optimized:\n- Cold folders compressed (NTFS): %d\n- Code Cache, GPUCache and app-* binaries left uncompressed (fast startup)."),
       compacted);
-    MessageBoxW(nullptr, msg, L"DiscordX — Disco", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(nullptr, msg, Tr(L"DiscordX — Disco", L"DiscordX — Disk"), MB_OK | MB_ICONINFORMATION);
   }
 }
 
@@ -2516,34 +2568,41 @@ static void ShowMonitor() {
   std::wstringstream ss;
   ss << std::fixed << std::setprecision(1);
   ss << L"DiscordX " << version << L"\n"
-     << L"Motor: DXA v21 (Nativo C++ unificado - 0 ms CLR)\n"
-     << L"Estado: " << Utf8ToW(g_currentState)
-     << L" | Modo una sola app: " << (g_singleAppCoupled ? L"SI" : L"no") << L"\n\n"
-     << L"Discord RAM privada estimada: " << g_lastPrivResMB << L" MB | Commit: " << g_lastPrivMB << L" MB\n"
-     << L"DiscordX.exe RAM propia: " << myRamMB << L" MB\n"
-     << L"RAM libre del PC: " << (int)avail << L" MB de " << (int)total << L" MB (" << load << L"% en uso)\n"
-     << L"Compresor DXA: total " << (int)g_zpcTotalMB << L" MB | drenaje continuo sin umbrales\n\n"
-     << L"Registro: " << GetDataDir() << L"\\dxa-log.csv";
+     << Tr(L"Motor: DXA v21 (Nativo C++ unificado - 0 ms CLR)\n",
+           L"Engine: DXA v21 (unified native C++ - 0 ms CLR)\n")
+     << Tr(L"Estado: ", L"State: ") << Utf8ToW(g_currentState)
+     << Tr(L" | Modo una sola app: ", L" | Single-app mode: ")
+     << (g_singleAppCoupled ? Tr(L"Sí", L"Yes") : Tr(L"no", L"No")) << L"\n\n"
+     << Tr(L"Discord RAM privada estimada: ", L"Estimated Discord private RAM: ") << g_lastPrivResMB << L" MB | Commit: " << g_lastPrivMB << L" MB\n"
+     << Tr(L"DiscordX.exe RAM propia: ", L"DiscordX.exe own RAM: ") << myRamMB << L" MB\n"
+     << Tr(L"RAM libre del PC: ", L"PC free RAM: ") << (int)avail << L" MB " << Tr(L"de ", L"of ") << (int)total << L" MB (" << load << Tr(L"% en uso)\n", L"% used)\n")
+     << Tr(L"Compresor DXA: total ", L"DXA compressor: total ") << (int)g_zpcTotalMB << Tr(L" MB | drenaje continuo sin umbrales\n\n", L" MB | continuous drain without thresholds\n\n")
+     << Tr(L"Registro: ", L"Log: ") << GetDataDir() << L"\\dxa-log.csv";
   const std::wstring title = L"Monitor DiscordX " + version + L" - DXA v21";
   MessageBoxW(nullptr, ss.str().c_str(), title.c_str(), MB_OK | MB_ICONINFORMATION);
 }
 
 static void ShowTrayMenu(HWND hwnd) {
   HMENU m = CreatePopupMenu();
-  AppendMenuW(m, MF_STRING, IDM_OPEN, L"Abrir Discord de DiscordX");
-  AppendMenuW(m, MF_STRING, IDM_OPEN_OFFICIAL, L"Abrir Discord oficial (sin DiscordX)");
+  AppendMenuW(m, MF_STRING, IDM_OPEN, Tr(L"Abrir Discord de DiscordX", L"Open DiscordX's Discord"));
+  AppendMenuW(m, MF_STRING, IDM_OPEN_OFFICIAL, Tr(L"Abrir Discord oficial (sin DiscordX)", L"Open official Discord (without DiscordX)"));
   const std::wstring monitorLabel = L"Monitor DiscordX " + GetAppVersion() + L"...";
   AppendMenuW(m, MF_STRING, IDM_MONITOR, monitorLabel.c_str());
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(m, MF_STRING | (g_dxaEnabled ? MF_CHECKED : 0), IDM_TOGGLE_DXA, L"DXA activo");
-  AppendMenuW(m, MF_STRING | (g_singleAppCoupled ? MF_CHECKED : 0), IDM_TOGGLE_COUPLED, L"Modo una sola app (salir al cerrar Discord)");
-  AppendMenuW(m, MF_STRING | (IsLaunchAtLoginEnabled() ? MF_CHECKED : 0), IDM_TOGGLE_LOGIN, L"Iniciar con Windows (--hidden)");
-  AppendMenuW(m, MF_STRING, IDM_INSTALL, L"Instalar DiscordX (copia + accesos directos)");
-  AppendMenuW(m, MF_STRING, IDM_DISK_OPT, L"Optimizar caches frias de disco");
-  AppendMenuW(m, MF_STRING, IDM_OPEN_LOG, L"Abrir registro DXA (CSV)");
+  AppendMenuW(m, MF_STRING | (g_dxaEnabled ? MF_CHECKED : 0), IDM_TOGGLE_DXA, Tr(L"DXA activo", L"DXA active"));
+  AppendMenuW(m, MF_STRING | (g_singleAppCoupled ? MF_CHECKED : 0), IDM_TOGGLE_COUPLED, Tr(L"Modo una sola app (salir al cerrar Discord)", L"Single-app mode (exit when Discord closes)"));
+  AppendMenuW(m, MF_STRING | (IsLaunchAtLoginEnabled() ? MF_CHECKED : 0), IDM_TOGGLE_LOGIN, Tr(L"Iniciar con Windows (--hidden)", L"Start with Windows (--hidden)"));
+  AppendMenuW(m, MF_STRING, IDM_INSTALL, Tr(L"Instalar DiscordX (copia + accesos directos)", L"Install DiscordX (copy + shortcuts)"));
+  AppendMenuW(m, MF_STRING, IDM_DISK_OPT, Tr(L"Optimizar caches frias de disco", L"Optimize cold disk caches"));
+  AppendMenuW(m, MF_STRING, IDM_OPEN_LOG, Tr(L"Abrir registro DXA (CSV)", L"Open DXA log (CSV)"));
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(m, MF_STRING, IDM_CLOSE_DISCORD, L"Cerrar el Discord de DiscordX");
-  AppendMenuW(m, MF_STRING, IDM_EXIT, L"Salir de DiscordX");
+  HMENU lang = CreatePopupMenu();
+  AppendMenuW(lang, MF_STRING | (!g_english ? MF_CHECKED : 0), IDM_LANG_ES, L"Español");
+  AppendMenuW(lang, MF_STRING | (g_english ? MF_CHECKED : 0), IDM_LANG_EN, L"English");
+  AppendMenuW(m, MF_POPUP, (UINT_PTR)lang, Tr(L"Idioma", L"Language"));
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(m, MF_STRING, IDM_CLOSE_DISCORD, Tr(L"Cerrar el Discord de DiscordX", L"Close DiscordX's Discord"));
+  AppendMenuW(m, MF_STRING, IDM_EXIT, Tr(L"Salir de DiscordX", L"Exit DiscordX"));
 
   POINT pt;
   GetCursorPos(&pt);
@@ -2566,6 +2625,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case IDM_OPEN: LaunchOfficialDiscord(false); break;
         case IDM_OPEN_OFFICIAL: LaunchUngovernedDiscord(); break;
         case IDM_MONITOR: ShowMonitor(); break;
+        case IDM_LANG_ES: SetLanguage(false); break;
+        case IDM_LANG_EN: SetLanguage(true); break;
         case IDM_TOGGLE_DXA:
           g_dxaEnabled = !g_dxaEnabled;
           if (!g_dxaEnabled) ResetAllDiscordPolicies();
@@ -2602,7 +2663,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 // DiscordX ya encendido: que abra Discord esa instancia, para que DXA lo gobierne.
 static bool AskRunningInstanceToOpen() {
   for (int i = 0; i < 60; i++) {
-    if (HWND w = FindWindowExW(HWND_MESSAGE, nullptr, L"DiscordXNativeClass", nullptr)) {
+    if (HWND w = FindWindowW(L"DiscordXNativeClass", nullptr)) {
       DWORD pid = 0;
       GetWindowThreadProcessId(w, &pid);
       AllowSetForegroundWindow(pid);
@@ -2621,10 +2682,13 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmd, int) {
   const bool portable = cmd.find("--portable") != std::string::npos;
   const bool silent = cmd.find("--silent") != std::string::npos;
   g_singleAppCoupled = !startHidden;
+  LoadLanguage(cmd);
 
   if (cmd.find("--version") != std::string::npos) {
     const std::wstring version = GetAppVersion();
-    const std::wstring msg = L"DiscordX " + version + L"\nDXA v21\n\nNo oficial, sin relacion con Discord Inc.";
+    const std::wstring msg = L"DiscordX " + version +
+      Tr(L"\nDXA v21\n\nNo oficial, sin relacion con Discord Inc.",
+         L"\nDXA v21\n\nUnofficial, not affiliated with Discord Inc.");
     MessageBoxW(nullptr, msg.c_str(), L"DiscordX", MB_OK | MB_ICONINFORMATION);
     return 0;
   }
@@ -2639,9 +2703,12 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmd, int) {
   bool installThenRun = false;
   if (!startHidden && !doInstall && !portable && !silent && !IsInstalled()) {
     if (MessageBoxW(nullptr,
-          L"DiscordX no está instalado.\n\n"
-          L"¿Instalarlo ahora? También se instalará Discord si falta.\n\n"
-          L"Si prefieres usarlo sin instalar, pulsa No.",
+          Tr(L"DiscordX no está instalado.\n\n"
+             L"¿Instalarlo ahora? También se instalará Discord si falta.\n\n"
+             L"Si prefieres usarlo sin instalar, pulsa No.",
+             L"DiscordX is not installed.\n\n"
+             L"Install it now? Discord will also be installed if missing.\n\n"
+             L"If you prefer to run it without installing, press No."),
           L"DiscordX", MB_YESNO | MB_ICONQUESTION) == IDYES) {
       doInstall = true;
       installThenRun = true;
@@ -2698,7 +2765,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmd, int) {
   wc.hInstance = hInst;
   wc.lpszClassName = L"DiscordXNativeClass";
   RegisterClassExW(&wc);
-  g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"DiscordX", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, hInst, nullptr);
+  g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"DiscordX", 0, 0, 0, 0, 0, nullptr, nullptr, hInst, nullptr);
 
   g_icon = LoadIconW(hInst, MAKEINTRESOURCEW(1));
   if (!g_icon) g_icon = LoadIconW(nullptr, IDI_APPLICATION);

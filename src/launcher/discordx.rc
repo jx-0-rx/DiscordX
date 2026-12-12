@@ -3,8 +3,8 @@
 1 ICON "../../assets/icon.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 21,0,4,0
- PRODUCTVERSION 21,0,4,0
+ FILEVERSION 21,0,5,0
+ PRODUCTVERSION 21,0,5,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -17,12 +17,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "JX"
             VALUE "FileDescription", "DiscordX: el mismo Discord, con menos RAM"
-            VALUE "FileVersion", "21.0.4"
+            VALUE "FileVersion", "21.0.5"
             VALUE "InternalName", "DiscordX"
             VALUE "LegalCopyright", "Copyright (c) 2026 JX. MIT License."
             VALUE "OriginalFilename", "DiscordX.exe"
             VALUE "ProductName", "DiscordX"
-            VALUE "ProductVersion", "21.0.4"
+            VALUE "ProductVersion", "21.0.5"
             VALUE "Comments", "No oficial, sin relacion con Discord Inc."
         END
     END

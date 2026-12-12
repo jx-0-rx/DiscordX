@@ -23,7 +23,7 @@ Un programa pequeño para Windows que abre tu Discord de siempre y libera la mem
 2. Ejecútalo y acepta instalar DiscordX. Se copia a `%LOCALAPPDATA%\Programs\DiscordX` y crea los accesos directos.
 3. Si no tienes Discord, lo descarga de `discord.com` y lo instala.
 
-También puedes usar `DiscordX.exe --instalar`, `--portable` o `--desinstalar`.
+También puedes usar `DiscordX.exe --instalar`, `--portable` o `--desinstalar`. El idioma se detecta de Windows; cámbialo en la bandeja (**Idioma / Language**) o con `--lang=es` / `--lang=en`.
 
 La primera vez tendrás que iniciar sesión en la instancia de Discord de DiscordX. Es independiente del Discord oficial: puedes tener las dos abiertas y DXA solo actúa sobre la de DiscordX.
 
