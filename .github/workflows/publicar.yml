@@ -1,4 +1,4 @@
-name: Publicar / Publish
+name: Publish / Publicar
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag a publicar (por ejemplo, v21.0.5) / Tag to publish (for example, v21.0.5)'
+        description: 'Tag to publish (for example, v21.0.5) / Tag a publicar (por ejemplo, v21.0.5)'
         required: true
         type: string
 
@@ -27,38 +27,38 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
-      - name: Comprobar versión del tag / Check tag version
+      - name: Check tag version / Comprobar versión del tag
         shell: pwsh
         run: |
           $ref = '${{ inputs.tag || github.ref_name }}'
           $version = $ref -replace '^v', ''
           $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($version -ne $pkg) { throw "El tag $ref no coincide con package.json ($pkg). / Tag $ref does not match package.json ($pkg)." }
+          if ($version -ne $pkg) { throw "Tag $ref does not match package.json ($pkg). / El tag $ref no coincide con package.json ($pkg)." }
           "VERSION=$version" >> $env:GITHUB_ENV
 
-      - name: Compilar DiscordX.exe / Build DiscordX.exe
+      - name: Build DiscordX.exe / Compilar DiscordX.exe
         run: npm run build:native
 
-      - name: Comprobar versión y ejecutable / Check version and executable
+      - name: Check version and executable / Comprobar versión y ejecutable
         shell: pwsh
         run: |
           $exe = (Get-Item DiscordX.exe).VersionInfo.ProductVersion
-          if ($exe -ne $env:VERSION) { throw "El exe es $exe y el tag es $env:VERSION. / Exe is $exe and tag is $env:VERSION." }
+          if ($exe -ne $env:VERSION) { throw "Exe is $exe and tag is $env:VERSION. / El exe es $exe y el tag es $env:VERSION." }
           $hash = (Get-FileHash DiscordX.exe -Algorithm SHA256).Hash.ToLower()
           Set-Content -Path "SHA256SUMS.txt" -Value "$hash  DiscordX.exe" -Encoding utf8
           "HASH=$hash" >> $env:GITHUB_ENV
-          "Ejecutable correcto / Executable OK: $exe ($($hash.Substring(0, 12))...)"
+          "Executable OK: $exe ($($hash.Substring(0, 12))...) / Ejecutable correcto: $exe ($($hash.Substring(0, 12))...)"
 
-      - name: Sin DLL externas / No external DLLs
+      - name: No external DLLs / Sin DLL externas
         shell: pwsh
         run: |
           $dll = objdump -p DiscordX.exe | Select-String 'DLL Name: (.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
-          if (-not $dll) { throw 'No se pudo leer la lista de DLL / Could not read the DLL list' }
+          if (-not $dll) { throw 'Could not read the DLL list / No se pudo leer la lista de DLL' }
           $faltan = $dll | Where-Object { $_ -notlike 'api-ms-win-*' -and -not (Test-Path "$env:SystemRoot\System32\$_") }
-          if ($faltan) { throw "DiscordX.exe necesita DLL que Windows no trae: $($faltan -join ', ') / DiscordX.exe needs DLLs Windows does not ship: $($faltan -join ', ')" }
-          "Correcto / OK: $($dll.Count) DLL, todas de Windows / all from Windows"
+          if ($faltan) { throw "DiscordX.exe needs DLLs Windows does not ship: $($faltan -join ', ') / DiscordX.exe necesita DLL que Windows no trae: $($faltan -join ', ')" }
+          "OK: $($dll.Count) DLL, all from Windows / Correcto: $($dll.Count) DLL, todas de Windows"
 
-      - name: Crear o actualizar el release / Create or update the release
+      - name: Create or update the release / Crear o actualizar el release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -66,35 +66,6 @@ jobs:
           $version = $env:VERSION
           $body = @"
           **DiscordX $version**
-
-          ### Descargar
-
-          Descarga <code>DiscordX.exe</code> y ábrelo. Si no tienes Discord, lo descarga de <code>discord.com</code> y lo instala.
-
-          Windows puede mostrar un aviso de SmartScreen porque el ejecutable no está firmado.
-
-          ### Requisitos
-
-          - Windows 10 u 11 de 64 bits.
-          - Unos 12 GB de RAM o más para que compense. Con 8 GB y la memoria llena, no ayudó.
-
-          ### Idioma
-
-          La interfaz está en español e inglés. Detecta el idioma de Windows; cámbialo en la bandeja (Idioma / Language) o con <code>--lang=es</code> / <code>--lang=en</code>.
-
-          ### Verificación
-
-          SHA-256 de <code>DiscordX.exe</code>:
-
-              $env:HASH
-
-          [Guía](https://github.com/jx-0-rx/DiscordX/blob/main/docs/GUIA.md) · [Mediciones](https://github.com/jx-0-rx/DiscordX/blob/main/docs/MEDICIONES.md)
-
-          <sub>Proyecto independiente, sin relación con Discord Inc.</sub>
-
-          ---
-
-          **DiscordX $version** (English)
 
           ### Download
 
@@ -105,7 +76,7 @@ jobs:
           ### Requirements
 
           - Windows 10 or 11, 64-bit.
-          - About 12 GB of RAM or more for it to pay off. With 8 GB and full memory, it did not help.
+          - 8 GB of RAM or more.
 
           ### Language
 
@@ -117,15 +88,44 @@ jobs:
 
               $env:HASH
 
-          [Guide](https://github.com/jx-0-rx/DiscordX/blob/main/docs/GUIA.en.md) · [Measurements](https://github.com/jx-0-rx/DiscordX/blob/main/docs/MEDICIONES.en.md)
+          [Guide](https://github.com/jx-0-rx/DiscordX/blob/main/docs/GUIA.md) · [Measurements](https://github.com/jx-0-rx/DiscordX/blob/main/docs/MEDICIONES.md)
 
           <sub>Independent project, not affiliated with Discord Inc.</sub>
+
+          ---
+
+          **DiscordX $version** (Español)
+
+          ### Descargar
+
+          Descarga <code>DiscordX.exe</code> y ábrelo. Si no tienes Discord, lo descarga de <code>discord.com</code> y lo instala.
+
+          Windows puede mostrar un aviso de SmartScreen porque el ejecutable no está firmado.
+
+          ### Requisitos
+
+          - Windows 10 u 11 de 64 bits.
+          - Unos 8 GB de RAM o más.
+
+          ### Idioma
+
+          La interfaz está en español e inglés. Detecta el idioma de Windows; cámbialo en la bandeja (Idioma / Language) o con <code>--lang=es</code> / <code>--lang=en</code>.
+
+          ### Verificación
+
+          SHA-256 de <code>DiscordX.exe</code>:
+
+              $env:HASH
+
+          [Guía](https://github.com/jx-0-rx/DiscordX/blob/main/docs/GUIA.es.md) · [Mediciones](https://github.com/jx-0-rx/DiscordX/blob/main/docs/MEDICIONES.es.md)
+
+          <sub>Proyecto independiente, sin relación con Discord Inc.</sub>
           "@
           $notes = Join-Path $env:RUNNER_TEMP "notas-$version.md"
           Set-Content -Path $notes -Value $body -Encoding utf8
           gh release view "v$version" 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
-            Write-Host "El release ya existe: se actualiza el ejecutable. / Release already exists: updating the executable."
+            Write-Host "Release already exists: updating the executable. / El release ya existe: se actualiza el ejecutable."
             gh release upload "v$version" DiscordX.exe SHA256SUMS.txt --clobber
             gh release edit "v$version" --notes-file $notes
           } else {

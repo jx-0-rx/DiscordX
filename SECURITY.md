@@ -1,16 +1,16 @@
-**Español** · [English](SECURITY.en.md)
+[Español](SECURITY.es.md) · **English**
 
-# Seguridad
+# Security
 
-## Informar de un fallo
+## Reporting a bug
 
-No publiques los detalles. Usa *Report a vulnerability* en la [pestaña Security](https://github.com/jx-0-rx/DiscordX/security). Si no aparece, abre un aviso que diga solo que necesitas un contacto privado.
+Do not publish details. Use *Report a vulnerability* in the [Security tab](https://github.com/jx-0-rx/DiscordX/security). If it does not appear, open a notice saying only that you need a private contact.
 
-Solo se corrige la [última versión](https://github.com/jx-0-rx/DiscordX/releases/latest).
+Only the [latest version](https://github.com/jx-0-rx/DiscordX/releases/latest) is fixed.
 
-## Comprobar la descarga
+## Verify the download
 
-Compara el resultado con el SHA-256 que aparece en la versión:
+Compare the result with the SHA-256 shown in the release:
 
 ```powershell
 Get-FileHash .\DiscordX.exe -Algorithm SHA256

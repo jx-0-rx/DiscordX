@@ -1,77 +1,77 @@
-**Español** · [English](ARQUITECTURA.en.md)
+[Español](ARQUITECTURA.es.md) · **English**
 
-# Arquitectura
+# Architecture
 
-DiscordX es un único ejecutable nativo en C++17/Win32. No usa Electron, .NET ni Node. Este documento resume las piezas principales y dónde vive cada cosa.
+DiscordX is a single native C++17/Win32 executable. It does not use Electron, .NET or Node. This document summarizes the main pieces and where everything lives.
 
-## Vista general
+## Overview
 
 ```text
 DiscordX.exe
-├── Instalador (autocopia, accesos directos, desinstalación)
-├── Lanzador de Discord (instancia propia + Job Object)
-├── Gobernador DXA (memoria, CPU, páginas)
-├── Bandeja y monitor
-└── Registro local (%APPDATA%\DiscordX)
+├── Installer (self-copy, shortcuts, uninstall)
+├── Discord launcher (own instance + Job Object)
+├── DXA governor (memory, CPU, pages)
+├── Tray and monitor
+└── Local log (%APPDATA%\DiscordX)
 ```
 
-## Instalación
+## Installation
 
-- La primera vez, `DiscordX.exe` ofrece instalarse; también se puede forzar con `--instalar`.
-- Se copia a `%LOCALAPPDATA%\Programs\DiscordX\DiscordX.exe`.
-- Crea accesos directos en Escritorio y Menú Inicio, y una entrada de desinstalación en `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\DiscordX`.
-- Si falta Discord, descarga el instalador oficial de `discord.com`, comprueba su firma y lo ejecuta.
-- `--desinstalar` quita accesos y registro. `--portable` evita la instalación. `--silent` evita los mensajes.
+- The first time, `DiscordX.exe` offers to install itself; it can also be forced with `--instalar`.
+- It is copied to `%LOCALAPPDATA%\Programs\DiscordX\DiscordX.exe`.
+- It creates Desktop and Start Menu shortcuts and an uninstall entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\DiscordX`.
+- If Discord is missing, it downloads the official installer from `discord.com`, checks its signature and runs it.
+- `--desinstalar` removes shortcuts and the registry entry. `--portable` skips installation. `--silent` skips messages.
 
-## Dos instancias
+## Two instances
 
-- La instancia de DiscordX se lanza con `--multi-instance` y `DISCORD_USER_DATA_DIR=%APPDATA%\DiscordX\DiscordData`.
-- Discord crea ahí sus datos (`...\DiscordData\discord`), separados de `%APPDATA%\discord` del Discord oficial.
-- El proceso de Discord y sus hijos se asignan a un Job Object. DXA solo ve los procesos de ese Job.
-- El Discord oficial se abre por su propio acceso directo y no entra en el Job: DXA no lo toca.
-- Desde la bandeja, **Abrir Discord oficial (sin DiscordX)** lanza el Discord de siempre con sus datos.
+- DiscordX's instance is launched with `--multi-instance` and `DISCORD_USER_DATA_DIR=%APPDATA%\DiscordX\DiscordData`.
+- Discord creates its data there (`...\DiscordData\discord`), separate from the official Discord's `%APPDATA%\discord`.
+- The Discord process and its children are assigned to a Job Object. DXA only sees the processes in that Job.
+- The official Discord is opened from its own shortcut and does not enter the Job: DXA does not touch it.
+- From the tray, **Open official Discord (without DiscordX)** launches the usual Discord with its own data.
 
 ## DXA
 
-- Mide el coste de dejar memoria ocupada y el coste de vaciarla y volver a leerla.
-- Vacía páginas de Discord cuando compensa; no usa umbrales fijos de MB ni temporizadores de barrido.
-- Mantiene la selección por regiones y el aprendizaje por proceso.
-- El objetivo es liberar RAM, no mejorar ping, fluidez ni calidad de llamada.
+- It measures the cost of leaving memory occupied and the cost of freeing it and reading it back.
+- It frees Discord pages when it pays off; it does not use fixed MB thresholds or polling timers.
+- It keeps region selection and per-process learning.
+- The goal is to free RAM, not to improve ping, smoothness or call quality.
 
-## Bandeja y monitor
+## Tray and monitor
 
-- La bandeja muestra el estado, la RAM estimada, el monitor, los atajos y las opciones de instalación.
-- El monitor enseña RAM privada, commit, RAM propia de DiscordX y el total del compresor.
-- **Cerrar el Discord de DiscordX** solo cierra la instancia gobernada.
+- The tray shows the state, estimated RAM, the monitor, shortcuts and installation options.
+- The monitor shows private RAM, commit, DiscordX's own RAM and the compressor total.
+- **Close DiscordX's Discord** only closes the governed instance.
 
-## Idioma
+## Language
 
-La interfaz está en español e inglés. Al arrancar detecta el idioma de Windows; la elección se guarda en `%APPDATA%\DiscordX\lang.txt`. `--lang=es|en` fuerza el idioma en esa ejecución y la bandeja tiene **Idioma / Language** para cambiarlo.
+The UI is in Spanish and English. At startup it detects the Windows language; the choice is saved in `%APPDATA%\DiscordX\lang.txt`. `--lang=es|en` forces the language for that run and the tray has **Idioma / Language** to change it.
 
-## Datos y privacidad
+## Data and privacy
 
-- Registros y aprendizaje: `%APPDATA%\DiscordX`.
-- Datos de la instancia gobernada de Discord: `%APPDATA%\DiscordX\DiscordData`.
-- No se envía telemetría ni se suben datos.
+- Logs and learning data: `%APPDATA%\DiscordX`.
+- Governed Discord instance data: `%APPDATA%\DiscordX\DiscordData`.
+- No telemetry is sent and no data is uploaded.
 
-## Versión
+## Version
 
-- `package.json` y `src/launcher/discordx.rc` llevan la misma versión.
-- El ejecutable incluye `VERSIONINFO`; la bandeja, el monitor y `--version` leen esa versión.
-- El CI falla si el `ProductVersion` del exe no coincide con `package.json`.
+- `package.json` and `src/launcher/discordx.rc` carry the same version.
+- The executable includes `VERSIONINFO`; the tray, monitor and `--version` read that version.
+- CI fails if the exe's `ProductVersion` does not match `package.json`.
 
-## Compilar y publicar
+## Build and publish
 
 ```powershell
 npm run build:native
 ```
 
-- `.github/workflows/comprobar.yml` compila, comprueba la versión y que no haya DLL externas.
-- `.github/workflows/publicar.yml` se dispara con un tag `v*`: compila, verifica y adjunta `DiscordX.exe` y `SHA256SUMS.txt` al release.
-- El release publica el SHA-256 del ejecutable.
+- `.github/workflows/comprobar.yml` builds, checks the version and checks that there are no external DLLs.
+- `.github/workflows/publicar.yml` runs on a `v*` tag: it builds, verifies and attaches `DiscordX.exe` and `SHA256SUMS.txt` to the release.
+- The release publishes the executable's SHA-256.
 
-## Seguridad
+## Security
 
-- El ejecutable no está firmado; Windows puede mostrar SmartScreen.
-- Cada release incluye el SHA-256. Compruébalo con `Get-FileHash`.
-- Para vulnerabilidades, sigue [`SECURITY.md`](../SECURITY.md).
+- The executable is not signed; Windows may show SmartScreen.
+- Each release includes the SHA-256. Check it with `Get-FileHash`.
+- For vulnerabilities, follow [`SECURITY.md`](../SECURITY.md).

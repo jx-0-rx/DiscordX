@@ -1,51 +1,51 @@
-**Español** · [English](GUIA.en.md)
+[Español](GUIA.es.md) · **English**
 
-# Guía
+# Guide
 
-## Usarlo
+## Using it
 
-Abre `DiscordX.exe`. La primera vez te ofrece instalarlo: copia DiscordX a `%LOCALAPPDATA%\Programs\DiscordX`, crea los accesos directos e instala Discord si falta. También puedes ejecutar `DiscordX.exe --instalar`.
+Open `DiscordX.exe`. The first time it offers to install itself: it copies DiscordX to `%LOCALAPPDATA%\Programs\DiscordX`, creates shortcuts and installs Discord if missing. You can also run `DiscordX.exe --instalar`.
 
-DiscordX abre su propia instancia de Discord con datos separados en `%APPDATA%\DiscordX\DiscordData`. Puedes abrir el Discord oficial por su acceso directo a la vez: son dos apps distintas y DXA solo actúa sobre la de DiscordX. La primera vez tendrás que iniciar sesión en la instancia de DiscordX.
+DiscordX opens its own Discord instance with separate data in `%APPDATA%\DiscordX\DiscordData`. You can open the official Discord from its own shortcut at the same time: they are two different apps and DXA only acts on DiscordX's. The first time you will need to sign in to DiscordX's instance.
 
-Si no quieres instalar nada, usa `DiscordX.exe --portable`.
+If you do not want to install anything, use `DiscordX.exe --portable`.
 
-El icono rojo junto al reloj tiene el resto: ver cuánta memoria usa, pausar DXA, iniciar con Windows o instalar los accesos directos.
+The red tray icon has the rest: see how much memory it uses, pause DXA, start with Windows or install the shortcuts.
 
-**Windows puede mostrar un aviso** la primera vez, porque el programa no está firmado. Puedes [comprobar la descarga](../SECURITY.md#comprobar-la-descarga) o [compilarlo tú](#compilarlo).
+**Windows may show a warning** the first time because the program is not signed. You can [verify the download](../SECURITY.md#verify-the-download) or [build it yourself](#build-it).
 
-## Preguntas
+## Questions
 
-**¿Por qué no instala Discord?**
-Algunas redes de trabajo o escuela bloquean o interceptan la conexión con Discord. Prueba con otra red.
+**Why doesn't it install Discord?**
+Some work or school networks block or intercept the connection to Discord. Try another network.
 
-**¿Modifica Discord?**
-No cambia sus programas. Ajusta el `settings.json` de su propia instancia (`%APPDATA%\DiscordX\DiscordData\discord\settings.json`) para que no se quede atascado buscando actualizaciones. El Discord oficial no se toca.
+**Does it modify Discord?**
+It does not change its programs. It adjusts the `settings.json` of its own instance (`%APPDATA%\DiscordX\DiscordData\discord\settings.json`) so it does not get stuck checking for updates. The official Discord is not touched.
 
-**¿Pueden sancionar mi cuenta?**
-No podemos garantizar que no. DiscordX no es un producto de Discord.
+**Can my account be sanctioned?**
+We cannot guarantee it won't. DiscordX is not a Discord product.
 
-**¿Puedo tener el Discord oficial abierto a la vez?**
-Sí. DiscordX abre su propia instancia con datos separados; el Discord oficial usa los suyos y DXA no lo toca. Puedes tener las dos abiertas.
+**Can I have the official Discord open at the same time?**
+Yes. DiscordX opens its own instance with separate data; the official Discord uses its own and DXA does not touch it. You can have both open.
 
-**¿Envía datos?**
-No. Lo que aprende y sus registros se quedan en `%APPDATA%\DiscordX`.
+**Does it send data?**
+No. What it learns and its logs stay in `%APPDATA%\DiscordX`.
 
-**¿En qué idioma está?**
-En español e inglés. Detecta el idioma de Windows; cámbialo en la bandeja (**Idioma / Language**) o con `--lang=es` / `--lang=en`.
+**What language is it in?**
+Spanish and English. It detects the Windows language; change it in the tray (**Idioma / Language**) or with `--lang=es` / `--lang=en`.
 
-**¿Cómo funciona?**
-Compara cuánto cuesta vaciar la memoria de Discord y cuánto cuesta dejarla ocupada, y la vacía cuando compensa. Windows guarda comprimida la parte que aún hace falta. El código está en [`discordx-native.cpp`](../src/launcher/discordx-native.cpp).
+**How does it work?**
+It compares how much it costs to free Discord's memory and how much it costs to leave it occupied, and frees it when it pays off. Windows keeps the part still needed compressed. The code is in [`discordx-native.cpp`](../src/launcher/discordx-native.cpp).
 
-**¿Cómo lo quito?**
-Usa `DiscordX.exe --desinstalar` o "Aplicaciones instaladas" de Windows. Eso quita los accesos directos y el registro. Si quieres borrar también los datos y registros, elimina `%APPDATA%\DiscordX`.
+**How do I remove it?**
+Use `DiscordX.exe --desinstalar` or Windows "Installed apps". That removes shortcuts and the registry entry. If you also want to delete data and logs, remove `%APPDATA%\DiscordX`.
 
-## Compilarlo
+## Build it
 
-Con [MinGW-w64](https://www.mingw-w64.org/) y Node.js:
+With [MinGW-w64](https://www.mingw-w64.org/) and Node.js:
 
 ```powershell
 npm run build:native
 ```
 
-El programa es un único ejecutable nativo en C++ (Win32). No usa Electron, .NET ni Node.
+The program is a single native C++ (Win32) executable. It does not use Electron, .NET or Node.

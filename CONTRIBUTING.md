@@ -1,19 +1,19 @@
-**Español** · [English](CONTRIBUTING.en.md)
+[Español](CONTRIBUTING.es.md) · **English**
 
-# Participar
+# Contributing
 
-**Lo que más ayuda es probarlo en otro PC** y [contar qué tal](https://github.com/jx-0-rx/DiscordX/issues/new/choose), también si va peor. Hasta ahora todo se ha medido en uno solo.
+**The most helpful thing is to test it on another PC** and [tell us how it went](https://github.com/jx-0-rx/DiscordX/issues/new/choose), including if it is worse. So far everything has been measured on one.
 
-Al participar, aceptas el [Código de conducta](CODE_OF_CONDUCT.md). Para dudas de uso, consulta [Soporte](SUPPORT.md) o abre una discusión.
+By participating, you agree to the [Code of Conduct](CODE_OF_CONDUCT.md). For usage questions, see [Support](SUPPORT.md) or open a discussion.
 
-Si cambias código, antes de abrir la *pull request*:
+If you change code, before opening the *pull request*:
 
 ```powershell
 npm run build:native
 ```
 
-No incluyas `DiscordX.exe`: se compila al publicar cada versión.
+Do not include `DiscordX.exe`: it is built when each version is published.
 
-La arquitectura está en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md). El C++ sigue `.clang-format` y `.editorconfig`.
+The architecture is in [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md). C++ follows `.clang-format` and `.editorconfig`.
 
-Las cifras de rendimiento necesitan sus datos, la misma prueba sin DiscordX y también lo que empeora.
+Performance numbers need their data, the same test without DiscordX and also what got worse.

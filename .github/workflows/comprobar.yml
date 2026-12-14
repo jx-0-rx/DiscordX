@@ -1,4 +1,4 @@
-name: Comprobaciones / Checks
+name: Checks / Comprobaciones
 
 on:
   push:
@@ -20,25 +20,25 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Compilar DiscordX.exe / Build DiscordX.exe
+      - name: Build DiscordX.exe / Compilar DiscordX.exe
         run: npm run build:native
 
-      - name: Versión del ejecutable / Executable version
+      - name: Executable version / Versión del ejecutable
         shell: pwsh
         run: |
           $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $exe = (Get-Item DiscordX.exe).VersionInfo.ProductVersion
-          if ($exe -ne $pkg) { throw "El exe es $exe y package.json es $pkg / Exe is $exe and package.json is $pkg" }
-          "Correcto / OK: $exe"
+          if ($exe -ne $pkg) { throw "Exe is $exe and package.json is $pkg / El exe es $exe y package.json es $pkg" }
+          "OK: $exe / Correcto: $exe"
 
-      - name: Sin DLL externas / No external DLLs
+      - name: No external DLLs / Sin DLL externas
         shell: pwsh
         run: |
           $dll = objdump -p DiscordX.exe | Select-String 'DLL Name: (.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
-          if (-not $dll) { throw 'No se pudo leer la lista de DLL / Could not read the DLL list' }
+          if (-not $dll) { throw 'Could not read the DLL list / No se pudo leer la lista de DLL' }
           $faltan = $dll | Where-Object { $_ -notlike 'api-ms-win-*' -and -not (Test-Path "$env:SystemRoot\System32\$_") }
-          if ($faltan) { throw "DiscordX.exe necesita DLL que Windows no trae: $($faltan -join ', ') / DiscordX.exe needs DLLs Windows does not ship: $($faltan -join ', ')" }
-          "Correcto / OK: $($dll.Count) DLL, todas de Windows / all from Windows"
+          if ($faltan) { throw "DiscordX.exe needs DLLs Windows does not ship: $($faltan -join ', ') / DiscordX.exe necesita DLL que Windows no trae: $($faltan -join ', ')" }
+          "OK: $($dll.Count) DLL, all from Windows / Correcto: $($dll.Count) DLL, todas de Windows"
 
       - uses: actions/upload-artifact@v7
         with:

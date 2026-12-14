@@ -434,7 +434,7 @@ namespace FaultProbe {
   // paginas recortadas en la pasada anterior y que sigue fuera, y se mide cuanto tarda. Con RAM
   // de sobra vuelve desde la RAM o la compresion de Windows; con la memoria llena, Windows ya la
   // ha mandado al disco y tarda cientos de veces mas. Las sondas de arriba son paginas de DXA
-  // recien sacadas y nunca llegan al disco: sin esta medida DXA veia gratis lo que con 8 GB no lo es.
+  // recien sacadas y nunca llegan al disco: sin esta medida DXA veia gratis lo que en un PC con poca RAM no lo es.
   static Probe real;
   static void Real(HANDLE h, uintptr_t pa) {
     PSAPI_WORKING_SET_EX_INFORMATION w = {};
