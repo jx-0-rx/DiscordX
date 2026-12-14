@@ -48,4 +48,5 @@ Windows 11, Ryzen AI 7 350 (16 threads), Radeon 860M integrated graphics and 11.
 
 - **Its RAM is Task Manager RAM**, which does not count compressed memory. That is why figures like 18.7 MB appear.
 - **Its CPU does not include Windows compression**, except where noted. Real usage is higher.
+- **Its UI click/modal/message latencies are WM_NULL queue probes**, not Chromium paint/render time. Use the "First response after 40 s idle" row above (24 ms vs 44 ms) as the end-to-end perceived-latency measurement.
 - **Its "PC free RAM" is indicative.** During the test it also changed because of other programs.

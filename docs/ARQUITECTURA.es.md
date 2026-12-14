@@ -27,15 +27,15 @@ DiscordX.exe
 
 - La instancia de DiscordX se lanza con `--multi-instance` y `DISCORD_USER_DATA_DIR=%APPDATA%\DiscordX\DiscordData`.
 - Discord crea ahí sus datos (`...\DiscordData\discord`), separados de `%APPDATA%\discord` del Discord oficial.
-- El proceso de Discord y sus hijos se asignan a un Job Object. DXA solo ve los procesos de ese Job.
+- El proceso de Discord y sus hijos se asignan a un Job Object. Si DiscordX se reinicia con su Discord aún abierto, se reengancha por su propio PID/perfil e ignora el Discord oficial.
 - El Discord oficial se abre por su propio acceso directo y no entra en el Job: DXA no lo toca.
 - Desde la bandeja, **Abrir Discord oficial (sin DiscordX)** lanza el Discord de siempre con sus datos.
 
 ## DXA
 
 - Mide el coste de dejar memoria ocupada y el coste de vaciarla y volver a leerla.
-- Vacía páginas de Discord cuando compensa; no usa umbrales fijos de MB ni temporizadores de barrido.
-- Mantiene la selección por regiones y el aprendizaje por proceso.
+- Vacía páginas de Discord cuando el coste medido de mantenerlas supera el coste medido de liberarlas y recargarlas; no tiene umbral fijo de MB ni cadencia fija de pasadas. El siguiente despertar es adaptativo.
+- Sigue las páginas recortadas por región y mantiene el aprendizaje por proceso (UCB1) guardado en `dxa-aprendizaje.txt`.
 - El objetivo es liberar RAM, no mejorar ping, fluidez ni calidad de llamada.
 
 ## Bandeja y monitor

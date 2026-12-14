@@ -1,4 +1,3 @@
-#define DXA_SIN_PROTECCION
 // DiscordX native launcher (C++17/Win32). Opens the official Discord in an
 // isolated profile and trims its working set without a .NET runtime.
 
@@ -97,9 +96,10 @@ static constexpr DWORD PAGE_NOCACHE_OR_WC = PAGE_NOCACHE | PAGE_WRITECOMBINE;
 static constexpr DWORD PAGE_READABLE = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
                                        PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
-// No thresholds or timers gate the drain: each pass tries to release every
-// cold resident page. Refault feedback is the only brake; pages that come
-// back are marked hot and stay protected until they cool.
+// Passes are gated by measured loss versus measured pass/refault cost; there
+// are no fixed MB thresholds or fixed pass timers. Each pass tries to release
+// cold resident pages; pages that come back are marked hot and stay protected
+// until they cool.
 static constexpr uint8_t ZPC_HOT_HIT = 2;
 static constexpr uint8_t ZPC_HOT_MAX = 8;
 
@@ -1851,8 +1851,9 @@ static int64_t CompressPass(HANDLE h, ZpcState &st, uint8_t protect, int64_t &re
   return trimmed;
 }
 
-// Direct pass: empty the whole process at once without listing its pages.
-// Audio and video processes do not use this path. Count what actually left.
+// Direct pass for the no-protection case: empty the whole process at once
+// without listing its pages. Audio/video and protected processes use
+// CompressPass so hot pages are not evicted.
 // A random page Discord currently has in RAM (the pass will remove it). Right
 // after a pass only returned pages remain, so the list is usually short.
 static uint32_t g_probeRng = GetTickCount() | 1;
@@ -1877,6 +1878,7 @@ static int64_t FastPass(HANDLE h, ZpcState &st) {
   if (!GetProcessMemoryInfo(h, &m0, sizeof(m0)) || !EmptyWorkingSet(h) || !GetProcessMemoryInfo(h, &m1, sizeof(m1))) return 0;
   g_resident.clear();
   st.trimmed.clear();
+  st.batch.clear();
   st.privResMB = m1.WorkingSetSize / 1048576.0;
   return m0.WorkingSetSize > m1.WorkingSetSize ? (int64_t)((m0.WorkingSetSize - m1.WorkingSetSize) / 4096) : 0;
 }
@@ -2049,42 +2051,67 @@ static void IntegrateAsSingleApp(bool showMsg) {
 }
 
 static void OptimizeDiscordDisk(bool showDialog) {
-  wchar_t roaming[MAX_PATH] = {};
-  if (GetEnvironmentVariableW(L"APPDATA", roaming, MAX_PATH) == 0) return;
-  const std::wstring bases[] = {
-    std::wstring(roaming) + L"\\discord",
-    GetGovernedDiscordDataDir() + L"\\discord",
-  };
+  const std::wstring base = GetGovernedDiscordDataDir() + L"\\discord";
   const wchar_t *dirs[] = { L"Cache", L"IndexedDB", L"Service Worker", L"blob_storage", L"Local Storage" };
   int compacted = 0;
-  for (const auto &base : bases) {
-    for (auto *sub : dirs) {
-      std::wstring full = base + L"\\" + sub;
-      if (GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
-      std::wstring cmd = L"compact.exe /c /s:\"" + full + L"\" /i /q";
-      STARTUPINFOW si = {}; si.cb = sizeof(si); si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
-      PROCESS_INFORMATION pi = {};
-      if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, IDLE_PRIORITY_CLASS | CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        WaitForSingleObject(pi.hProcess, 15000);
-        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-        compacted++;
-      }
+  for (auto *sub : dirs) {
+    std::wstring full = base + L"\\" + sub;
+    if (GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+    std::wstring cmd = L"compact.exe /c /s:\"" + full + L"\" /i /q";
+    STARTUPINFOW si = {}; si.cb = sizeof(si); si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {};
+    if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, IDLE_PRIORITY_CLASS | CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+      WaitForSingleObject(pi.hProcess, 15000);
+      CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+      compacted++;
     }
   }
   if (showDialog) {
     wchar_t msg[512];
     _snwprintf(msg, 512,
-      Tr(L"Disco de Discord optimizado:\n- Carpetas frías comprimidas (NTFS): %d\n- Code Cache, GPUCache y binarios app-* intactos sin comprimir (arranque rápido).",
-         L"Discord disk optimized:\n- Cold folders compressed (NTFS): %d\n- Code Cache, GPUCache and app-* binaries left uncompressed (fast startup)."),
+      Tr(L"Disco de Discord optimizado (solo la instancia de DiscordX):\n- Carpetas frías comprimidas (NTFS): %d\n- Code Cache, GPUCache y binarios app-* intactos sin comprimir (arranque rápido).",
+         L"Discord disk optimized (DiscordX's instance only):\n- Cold folders compressed (NTFS): %d\n- Code Cache, GPUCache and app-* binaries left uncompressed (fast startup)."),
       compacted);
     MessageBoxW(nullptr, msg, Tr(L"DiscordX — Disco", L"DiscordX — Disk"), MB_OK | MB_ICONINFORMATION);
   }
 }
 
+static BOOL CALLBACK EnumCloseDiscordWin(HWND h, LPARAM lp) {
+  auto *pids = reinterpret_cast<const std::unordered_set<DWORD>*>(lp);
+  DWORD pid = 0;
+  GetWindowThreadProcessId(h, &pid);
+  if (!pids->count(pid)) return TRUE;
+  wchar_t cls[64] = {}, title[256] = {};
+  if (GetClassNameW(h, cls, 64) <= 0 || wcsncmp(cls, L"Chrome_WidgetWin_", 17) != 0) return TRUE;
+  if (GetWindowTextW(h, title, 256) <= 0) return TRUE;
+  PostMessageW(h, WM_CLOSE, 0, 0);
+  return TRUE;
+}
+
 static void CloseDiscordCompletely() {
-  for (DWORD pid : GetDiscordPids()) {
-    HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
-    if (h) { TerminateProcess(h, 0); CloseHandle(h); }
+  std::vector<DWORD> pids = GetDiscordPids();
+  if (!pids.empty()) {
+    std::unordered_set<DWORD> pset(pids.begin(), pids.end());
+    EnumWindows(EnumCloseDiscordWin, reinterpret_cast<LPARAM>(&pset));
+    for (int i = 0; i < 30; i++) {
+      bool alive = false;
+      for (DWORD pid : pids) {
+        HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        if (h) {
+          if (WaitForSingleObject(h, 0) == WAIT_TIMEOUT) alive = true;
+          CloseHandle(h);
+        }
+      }
+      if (!alive) break;
+      Sleep(100);
+    }
+    for (DWORD pid : GetDiscordPids()) pids.push_back(pid);
+    std::sort(pids.begin(), pids.end());
+    pids.erase(std::unique(pids.begin(), pids.end()), pids.end());
+    for (DWORD pid : pids) {
+      HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+      if (h) { TerminateProcess(h, 0); CloseHandle(h); }
+    }
   }
   ClearGovernedPid();
   g_governedFallbackAt = -1.0;
@@ -2280,6 +2307,7 @@ static double NextWait(double now, double lookMs) {
     double t = 2.0 * R / (w + std::sqrt(w * w + 2.0 * gvMB * R));
     if (waitAll < 0.0 || t < waitAll) waitAll = t;
   }
+  const double passWait = waitAll;
   prevWs = wsEnd; prevAt = NowSec();
   static int idleTicks = 0;
   double gv = growMs > 0.0 ? std::max(growLast, growSum / growMs) : 0.0;
@@ -2287,19 +2315,20 @@ static double NextWait(double now, double lookMs) {
     idleTicks = 0;
     double look = std::sqrt(2.0 * lookMs / gv);
     // Looking every t costs lookMs/t and leaves gv*t/2 unseen; this is the
-    // minimum of the sum. Do not sleep until the predicted pass: sudden growth
-    // must still be seen.
-    waitAll = -1.0;
+    // minimum of the sum. Wake for whichever comes first: the predicted pass
+    // or the next growth look.
+    double lookWait = -1.0;
     double nowS = NowSec();
     for (const auto &k : g_look) {
       auto it = g_zpc.find(k.pid);
       if (it == g_zpc.end() || (k.media && g_lookMedia) || it->second.lossAt < 0.0) continue;
       double left = it->second.LookEveryMs(lookMs, g_lookMem) - (nowS - it->second.lossAt) * 1000.0;
-      if (waitAll < 0.0 || left < waitAll) waitAll = left;
+      if (lookWait < 0.0 || left < lookWait) lookWait = left;
     }
-    if (waitAll < 0.0 || waitAll > 1e200) waitAll = look;
-    waitAll = std::max(waitAll, 0.0);
-  } else if (waitAll < 0.0) { idleTicks++; waitAll = std::max(lookMs, 1.0) * idleTicks; }
+    if (lookWait < 0.0 || lookWait > 1e200) lookWait = look;
+    lookWait = std::max(lookWait, 0.0);
+    waitAll = passWait >= 0.0 ? std::min(passWait, lookWait) : lookWait;
+  } else if (passWait < 0.0) { idleTicks++; waitAll = std::max(lookMs, 1.0) * idleTicks; }
   return waitAll;
 }
 
@@ -2563,8 +2592,11 @@ static void DxaTick() {
       double freed = st.armPending >= 0 ? FreedFraction(h, st.batch) : 0.0;
       FaultProbe::Real(h, st.probePage);
       st.probePage = 0;
-      int64_t got = mediaProc ? CompressPass(h, st, protect, ref, true) : FastPass(h, st);
-      if (mediaProc && !st.batch.empty()) {
+      // FastPass evicts the whole working set, including hot pages. Use the
+      // page-aware CompressPass whenever any protection level is active.
+      const bool useCompress = mediaProc || (pNtUnlockVirtualMemory && protect <= ZPC_HOT_MAX);
+      int64_t got = useCompress ? CompressPass(h, st, protect, ref, true) : FastPass(h, st);
+      if (useCompress && !st.batch.empty()) {
         g_probeRng = g_probeRng * 1664525u + 1013904223u;
         st.probePage = st.batch[(size_t)(((uint64_t)g_probeRng * st.batch.size()) >> 32)];
       }
@@ -2584,7 +2616,7 @@ static void DxaTick() {
         if (cpuMs > 0.0) DxaLearn::Update(st.ctxRole, st.ctxState, st.armPending, netMB / cpuMs);
       }
       CompProbe::Sample(h, roleIdx, st.regsCache, g_resident);
-      st.armPending = -1;
+      st.armPending = arm;
       st.ctxRole = roleIdx; st.ctxState = stIdx;
       st.gotPending = got; st.costPending = cost + (double)got * CompProbe::CostMs();
       st.needCpuMs = cost;
@@ -2723,7 +2755,7 @@ static void ShowMonitor() {
      << Tr(L"Discord RAM privada estimada: ", L"Estimated Discord private RAM: ") << g_lastPrivResMB << L" MB | Commit: " << g_lastPrivMB << L" MB\n"
      << Tr(L"DiscordX.exe RAM propia: ", L"DiscordX.exe own RAM: ") << myRamMB << L" MB\n"
      << Tr(L"RAM libre del PC: ", L"PC free RAM: ") << (int)avail << L" MB " << Tr(L"de ", L"of ") << (int)total << L" MB (" << load << Tr(L"% en uso)\n", L"% used)\n")
-     << Tr(L"Compresor DXA: total ", L"DXA compressor: total ") << (int)g_zpcTotalMB << Tr(L" MB | drenaje continuo sin umbrales\n\n", L" MB | continuous drain without thresholds\n\n")
+     << Tr(L"Compresor DXA: total ", L"DXA compressor: total ") << (int)g_zpcTotalMB << Tr(L" MB | drenaje continuo sin umbrales fijos\n\n", L" MB | continuous drain without fixed thresholds\n\n")
      << Tr(L"Registro: ", L"Log: ") << GetDataDir() << L"\\dxa-log.csv";
   const std::wstring title = L"Monitor DiscordX " + version + L" - DXA v21";
   MessageBoxW(nullptr, ss.str().c_str(), title.c_str(), MB_OK | MB_ICONINFORMATION);

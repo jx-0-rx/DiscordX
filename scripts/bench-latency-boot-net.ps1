@@ -233,7 +233,7 @@ function Run-FullLatencySuite([string]$name, [string]$exePath, [string[]]$exeArg
   $netStart = Get-NetInterfaceBytes
   $netSw = [System.Diagnostics.Stopwatch]::StartNew()
 
-  # 2. Click response latency (15 clicks + immediate WM_NULL UI thread roundtrip)
+  # 2. UI queue response (WM_NULL probe), not Chromium paint latency: 15 clicks + immediate WM_NULL UI thread roundtrip
   $clickLats = @()
   for ($i = 0; $i -lt 15; $i++) {
     $swC = [System.Diagnostics.Stopwatch]::StartNew()
@@ -244,7 +244,7 @@ function Run-FullLatencySuite([string]$name, [string]$exePath, [string[]]$exeArg
     Start-Sleep -Milliseconds 120
   }
 
-  # 3. Button / Modal latency (GIF picker Ctrl+G, Pinned Ctrl+P, Settings Ctrl+,)
+  # 3. Button / modal queue response (WM_NULL probe, not paint latency): GIF picker Ctrl+G, Pinned Ctrl+P, Settings Ctrl+,
   $btnLats = @()
   $combos = @(
     @{ mod = 0x11; vk = 0x47 }, # Ctrl+G
@@ -263,7 +263,7 @@ function Run-FullLatencySuite([string]$name, [string]$exePath, [string[]]$exeArg
     }
   }
 
-  # 4. Message load / channel switch latency (Alt+Down + PageUp + queue response)
+  # 4. Message load / channel switch queue response (Alt+Down + PageUp + WM_NULL probe; not Chromium render time)
   $msgLoadLats = @()
   $perceivedLats = @()
   for ($i = 0; $i -lt 8; $i++) {
@@ -338,6 +338,8 @@ Kill-AllDiscordPids
 $out = @{
   timestamp = (Get-Date).ToString("o")
   note = "Todos los PIDs de Discord/Update/DiscordX cerrados antes de cada ronda. IS_ADMIN=" + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  metric_note = "click_latency, button_modal_latency, message_load_latency and perceived_ui_latency are SendMessageTimeoutW(WM_NULL) Win32 queue responses, not Chromium paint/render latency. Use docs/MEDICIONES first-response figures for end-to-end perceived latency."
+  startup_note = "DiscordX launches app-*/Discord.exe directly with its Chromium flags and 4-thread file prewarm; Official is launched through Update.exe --processStart. Part of the startup difference comes from skipping Update.exe/Squirrel on open."
   oficial = $resOf
   discordx = $resDx
 }

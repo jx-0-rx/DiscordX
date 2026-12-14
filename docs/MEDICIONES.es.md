@@ -48,4 +48,5 @@ Windows 11, Ryzen AI 7 350 (16 hilos), gráfica integrada Radeon 860M y 11,8 GB 
 
 - **Su RAM es la del Administrador de tareas**, que no cuenta lo comprimido. Por eso salen cifras como 18.7 MB.
 - **Su CPU no incluye la compresión de Windows**, salvo donde se indica. El gasto real es mayor.
+- **Sus latencias de clic/modal/mensaje son sondas WM_NULL de cola**, no tiempo de pintado/render de Chromium. Usa la fila "Primera respuesta al volver tras 40 s quieto" de arriba (24 ms vs 44 ms) como medición de latencia percibida extremo a extremo.
 - **Su "RAM libre del PC" es orientativa.** Durante la prueba cambió también por otros programas.

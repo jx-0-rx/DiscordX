@@ -9,7 +9,7 @@
 > **Criterio estricto de este informe:** solo incluye resultados **medidos hoy** sobre este mismo PC y con la **misma cuenta logueada** usando el binario único nativo C++17 (`DiscordX.exe`, 0 ms CLR, aislado por **Win32 Job Object** para no interferir con un Discord Oficial instalado aparte). **Discord Phoenix (Demo)** ya se puede usar desde el **10 de diciembre** en **acceso anticipado** (cuentas Nitro, sin Nitro Basic, y un pequeño porcentaje de cuentas sin Nitro; llega poco a poco), pero **no se ha medido en este PC**: solo hay cifras sueltas de Discord en Windows (~290 MB con 2 cuentas en una build de noviembre; ~200 MB en una llamada con 6 personas transmitiendo). La única prueba independiente con método publicado que encontramos es en Android (Notebookcheck, Xiaomi 17: 479 frente a 663 MB de media, -28%). El resto aparece como `No publicado`.
 
 > [!NOTE]
-> **Cómo leer la RAM.** "RAM Adm. Tareas" es `WorkingSetPrivate`, lo que muestra la pestaña *Procesos*; no incluye lo que Windows guarda comprimido en `Memory Compression`. La CPU es % de un núcleo. **DXA v21** vacía cada proceso de Discord cuando tener esa memoria ocupada cuesta más que liberarla, con ambos costes medidos en este PC: cero umbrales fijos de CPU/MB y cero temporizadores. Mantiene la selección por regiones (**LRU × compresibilidad de 3 puntos**, **64 KB ARC/2Q**) en los procesos de audio y vídeo y la pre-lectura paralela NVMe de 4 hilos en `t = 0 ms`. La red neuronal nativa **MLP `10 → 16 → 4` (`ZpcCtrl`)** se eliminó en la 21.0.2; DXA v21 decide con los costes medidos. El scroll de la sección 1 es suave (un giro de rueda cada 2 s). En una prueba separada de 90 s de scroll, v21 promedió hoy **283 MB**. En una ronda anterior, contando lo comprimido, Discord en reposo ocupaba **368 MB con DXA y 903 MB sin él** (ver `docs/MEDICIONES.es.md`).
+> **Cómo leer la RAM.** "RAM Adm. Tareas" es `WorkingSetPrivate`, lo que muestra la pestaña *Procesos*; no incluye lo que Windows guarda comprimido en `Memory Compression`. La CPU es % de un núcleo. **DXA v21** vacía cada proceso de Discord cuando tener esa memoria ocupada cuesta más que liberarla, con ambos costes medidos en este PC: no hay umbral fijo de MB ni cadencia fija de pasadas: las pasadas se deciden por pérdida medida frente a coste medido de pasada/refallo, y el siguiente despertar es adaptativo. Protege páginas calientes con aprendizaje por proceso (UCB1) a partir de refallos reales, sigue las páginas recortadas por región y usa pre-lectura paralela NVMe de 4 hilos en `t = 0 ms`. La red neuronal nativa **MLP `10 → 16 → 4` (`ZpcCtrl`)** se eliminó en la 21.0.2; DXA v21 decide con los costes medidos. El scroll de la sección 1 es suave (un giro de rueda cada 2 s). En una prueba separada de 90 s de scroll, v21 promedió hoy **283 MB**. En una ronda anterior, contando lo comprimido, Discord en reposo ocupaba **368 MB con DXA y 903 MB sin él** (ver `docs/MEDICIONES.es.md`).
 
 ---
 
@@ -78,19 +78,23 @@ Fuente: `scripts/bench-stress-ab.ps1` → `scripts/bench-v21-stress-ab-2026-12-1
 
 ---
 
-## 3. Benchmark de Arranque (Cierre Total de PIDs), Latencia de UI y Red (Oficial vs. `DXA v21` C++)
+## 3. Benchmark de Arranque (Cierre Total de PIDs), Respuesta de Cola UI y Red (Oficial vs. `DXA v21` C++)
 
 Fuente: `scripts/bench-latency-boot-net.ps1` → `scripts/bench-v21-latency-boot-net-2026-12-11.json`  
 **Metodología:** cierre forzoso completo de todos los PIDs (`Discord`, `DiscordX`, `Update`, `DiscordPTB`, `DiscordCanary`) antes de cada ronda; 2 rondas de arranque + 15 clics + 12 aperturas de botones/modales (`Ctrl+G` GIFs, `Ctrl+P` Fijados, `Ctrl+,` Ajustes, `Ctrl+I` Bandeja) + 8 cambios de canal/carga de mensajes (`Alt+Abajo` + `PageUp`) + 20 pings ICMP a `discord.com` + prueba de bajada/subida cargada (`speed.cloudflare.com`). *(Nota: ejecutado sin privilegios de Administrador, por lo que el arranque refleja cierre completo de procesos con caché de Windows templada en igualdad de condiciones.)*
+
+**Qué miden las filas de UI:** las cifras de clic, modales y mensajes salen de `SendMessageTimeoutW(hwnd, WM_NULL, ...)`. Miden cuánto tarda en responder la cola de mensajes Win32 de Discord, no el tiempo de pintado/render de Chromium. Sirven para comparar respuesta de la cola, pero la medición de interacción extremo a extremo de `docs/MEDICIONES.es.md` (primera respuesta tras 40 s quieto: 24 ms vs 44 ms) es la cifra de latencia percibida más fiable.
+
+**Matiz del arranque:** DiscordX lanza `app-*/Discord.exe` directamente, con sus flags de Chromium y pre-lectura de archivos de 4 hilos; el Oficial se lanza con `Update.exe --processStart`. Parte de la ventaja de ~390 ms en la ventana viene de saltarse Update.exe/Squirrel al abrir. El intercambio es que el lanzamiento directo de DiscordX no dispara el actualizador de Squirrel al abrir.
 
 | Categoría | Métrica | **Discord Oficial** | **DiscordX (`DXA v21` C++)** | Diferencia `DXA v21` vs. Oficial |
 | --- | --- | ---: | ---: | --- |
 | **Arranque (PIDs cerrados)** | Primer proceso creado (media 2 rondas) | 399 ms *(445 / 353)* | **120 ms** *(137 / 103)* | **-69.9% más rápido** |
 | | **Ventana visible (media 2 rondas)** | 1,280 ms *(1,352 / 1,207)* | **891 ms** *(893 / 889)* | **-30.4% más rápido (-389 ms)** |
-| **Latencia de UI** | **Respuesta de un clic** (Media / P95) | 1.15 / 1.36 ms | **0.19 / 1.30 ms** | Mismo P95 · ~1 ms de diferencia, inapreciable |
+| **Respuesta de cola UI (WM_NULL)** | **Respuesta de un clic** (Media / P95) | 1.15 / 1.36 ms | **0.19 / 1.30 ms** | Mismo P95 · ~1 ms de diferencia, inapreciable |
 | | **Latencia de botones / modales** (Media / P95) | 0.15 / 0.28 ms | **0.15 / 0.26 ms** | Igual |
 | | **Carga de mensajes / cambio canal** (Media / P95) | 2.99 / 21.04 ms | **0.39 / 0.48 ms** | Un pico aislado de 21 ms en el Oficial · medianas iguales (0.43 / 0.37 ms) |
-| | **Latencia percibida de interacción** (Media / P95) | 1.50 / 20.90 ms | **0.19 / 0.35 ms** | El mismo pico · medianas iguales (0.21 / 0.20 ms) |
+| | **Respuesta de cola durante interacción** (Media / P95) | 1.50 / 20.90 ms | **0.19 / 0.35 ms** | El mismo pico · medianas iguales (0.21 / 0.20 ms) |
 | **Consumo tras prueba** | RAM Adm. Tareas (`WorkingSetPrivate`) | 811.5 MB | **29.0 MB** | **-782.5 MB (-96.4%)** |
 | **Red y Conectividad** | **Uso de red navegando Discord** (Bajada / Subida) | 0.607 / 0.195 Mbps | **0.138 / 0.129 Mbps** | Depende del contenido cargado (< 1 Mbps) |
 | | **Ping medio a `discord.com`** (20 muestras) | 10.05 ms *(10–11)* | **10.50 ms** *(9–11)* | Sin degradación de red |
