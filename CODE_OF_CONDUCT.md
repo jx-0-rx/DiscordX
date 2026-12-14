@@ -1,43 +1,43 @@
-**Español** · [English](CODE_OF_CONDUCT.en.md)
+[Español](CODE_OF_CONDUCT.es.md) · **English**
 
-# Código de conducta
+# Code of Conduct
 
-## Nuestro compromiso
+## Our commitment
 
-Como miembros, colaboradores y mantenedores, nos comprometemos a que la participación en DiscordX sea una experiencia libre de acoso para todo el mundo, independientemente de la edad, diversidad corporal, discapacidad, etnia, identidad y expresión de género, nivel de experiencia, nacionalidad, apariencia personal, raza, religión o identidad y orientación sexual.
+As members, contributors and maintainers, we commit to making participation in DiscordX a harassment-free experience for everyone, regardless of age, body size, disability, ethnicity, gender identity and expression, level of experience, nationality, personal appearance, race, religion, or sexual identity and orientation.
 
-Nos comprometemos a actuar e interactuar de forma que contribuya a una comunidad abierta, acogedora, diversa, inclusiva y sana.
+We commit to acting and interacting in ways that contribute to an open, welcoming, diverse, inclusive and healthy community.
 
-## Nuestras normas
+## Our standards
 
-Ejemplos de comportamiento que contribuyen a un ambiente positivo:
+Examples of behavior that contributes to a positive environment:
 
-- Mostrar empatía y amabilidad.
-- Respetar opiniones, puntos de vista y experiencias distintas.
-- Dar y aceptar críticas constructivas.
-- Asumir la responsabilidad y disculparse con quien se haya visto afectado.
-- Centrarse en lo que es mejor para la comunidad.
+- Showing empathy and kindness.
+- Respecting different opinions, points of view and experiences.
+- Giving and accepting constructive criticism.
+- Taking responsibility and apologizing to those affected.
+- Focusing on what is best for the community.
 
-Ejemplos de comportamiento inaceptable:
+Examples of unacceptable behavior:
 
-- Comentarios sexualizados, atención sexual no deseada o insultos.
-- Comentarios despectivos, ataques personales o políticos.
-- Acoso público o privado.
-- Publicar información privada de otras personas sin permiso.
-- Cualquier conducta que pueda considerarse inapropiada en un entorno profesional.
+- Sexualized comments, unwanted sexual attention or insults.
+- Derogatory comments, personal or political attacks.
+- Public or private harassment.
+- Publishing other people's private information without permission.
+- Any conduct that could be considered inappropriate in a professional environment.
 
-## Aplicación
+## Enforcement
 
-Los mantenedores son responsables de aclarar y hacer cumplir estas normas. Pueden eliminar, editar o rechazar comentarios, commits, código, issues y otras contribuciones que no cumplan este código, y comunicarán los motivos cuando sea apropiado.
+Maintainers are responsible for clarifying and enforcing these standards. They may remove, edit or reject comments, commits, code, issues and other contributions that do not follow this code, and will communicate the reasons when appropriate.
 
-## Alcance
+## Scope
 
-Este código se aplica en todos los espacios del proyecto: issues, pull requests, discusiones, commits y cualquier otro canal oficial.
+This code applies in all project spaces: issues, pull requests, discussions, commits and any other official channel.
 
-## Contacto
+## Contact
 
-Si presencias o sufres un comportamiento inaceptable, abre una discusión o contacta con [@jx-0-rx](https://github.com/jx-0-rx) de forma privada. Todas las quejas se revisarán con respeto y confidencialidad.
+If you witness or experience unacceptable behavior, open a discussion or contact [@jx-0-rx](https://github.com/jx-0-rx) privately. All complaints will be reviewed with respect and confidentiality.
 
-## Atribución
+## Attribution
 
-Este código está adaptado del [Contributor Covenant](https://www.contributor-covenant.org), versión 2.1.
+This code is adapted from the [Contributor Covenant](https://www.contributor-covenant.org), version 2.1.

@@ -1,10 +1,10 @@
-**Español** · [English](SUPPORT.en.md)
+[Español](SUPPORT.es.md) · **English**
 
-# Soporte
+# Support
 
-- **Dudas, ideas o resultados:** usa [Discussions](https://github.com/jx-0-rx/DiscordX/discussions).
-- **Un fallo:** abre un [issue](https://github.com/jx-0-rx/DiscordX/issues/new/choose) con la plantilla de error e indica versión, Windows y hardware.
-- **Un problema de seguridad:** sigue [`SECURITY.md`](SECURITY.md); no publiques los detalles.
-- **Instalación y uso:** consulta la [`Guía`](docs/GUIA.md).
+- **Questions, ideas or results:** use [Discussions](https://github.com/jx-0-rx/DiscordX/discussions).
+- **A bug:** open an [issue](https://github.com/jx-0-rx/DiscordX/issues/new/choose) with the bug template and include the version, Windows and hardware.
+- **A security issue:** follow [`SECURITY.md`](SECURITY.md); do not publish details.
+- **Installation and usage:** see the [Guide](docs/GUIA.md).
 
-DiscordX es un proyecto independiente y no está afiliado a Discord Inc.
+DiscordX is an independent project and is not affiliated with Discord Inc.

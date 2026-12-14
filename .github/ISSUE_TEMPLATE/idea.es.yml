@@ -1,11 +1,11 @@
-name: Idea (English)
-description: Suggest an improvement
+name: Idea (Español)
+description: Propón una mejora
 title: "[Idea] "
 labels: [enhancement]
 body:
   - type: textarea
     id: idea
     attributes:
-      label: What would you improve and why?
+      label: ¿Qué mejorarías y por qué?
     validations:
       required: true

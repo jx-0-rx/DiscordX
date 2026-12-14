@@ -1,18 +1,18 @@
-name: Probado en mi PC
-description: Cuenta qué tal te va, bien o mal
-title: "[Resultado] "
+name: Tested on my PC
+description: Tell us how it went, good or bad
+title: "[Result] "
 body:
   - type: input
     id: pc
     attributes:
-      label: Versión de DiscordX y tu PC
-      placeholder: 21.0.5, Windows 11, Ryzen 5 5600, 16 GB de RAM
+      label: DiscordX version and your PC
+      placeholder: 21.0.5, Windows 11, Ryzen 5 5600, 16 GB RAM
     validations:
       required: true
   - type: textarea
-    id: cifras
+    id: numbers
     attributes:
-      label: ¿Qué has notado?
-      description: Si puedes, RAM y CPU con y sin DiscordX, y cómo lo mediste.
+      label: What did you notice?
+      description: If you can, RAM and CPU with and without DiscordX, and how you measured it.
     validations:
       required: true
