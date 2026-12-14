@@ -41,12 +41,13 @@ The first time you will need to sign in to DiscordX's Discord instance. It is in
 | At rest | Without DiscordX | With DiscordX |
 | --- | ---: | ---: |
 | Real RAM | 833 MB | **371 MB** |
-| PageFile | 4 MB | 16 MB |
+| PageFile freed on close | 4 MB | 16 MB |
 | Windows-compressed memory (Discord) | 239 MB | 336 MB |
 | CPU | **0.4%** | 2.6% |
 | Processor energy | **4.4 W** | 5.1 W |
 | GPU | almost 0% | almost 0% |
 | VRAM | 262 MB | 261 MB |
+| First response after 40 s idle | **24 ms** | 44 ms |
 
 - **It trades RAM for CPU.** It is not free: on a laptop it may use a little more battery.
 - **It does not change smoothness** while scrolling: 54 FPS and 3% GPU, with and without DiscordX.
