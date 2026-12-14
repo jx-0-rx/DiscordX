@@ -1,11 +1,6 @@
 #define DXA_SIN_PROTECCION
-// DiscordX — DXA v21 (Gobernador Nativo Unificado en C++17 / Win32)
-// Un solo ejecutable nativo (sin runtime, 0 ms CLR, ~2-4 MB RAM propia):
-// - Arranque directo Fast-Boot (ms 0, HIGH_PRIORITY_CLASS) sin Update.exe ni .NET CLR
-// - Compresor quirurgico LRU x compresibilidad (3 puntos) + localidad espacial 64 KB (ARC/2Q)
-// - Drenaje completo por pasada: sin cupos por tick, objetivos de MB ni esperas de 2-12 s
-// - Aprende en este PC que nivel de proteccion rinde mas (UCB1) + 0 cortes fijos de CPU
-// - Ciclo de vida unificado 1:1 (se cierra automaticamente al cerrar Discord por completo)
+// DiscordX native launcher (C++17/Win32). Opens the official Discord in an
+// isolated profile and trims its working set without a .NET runtime.
 
 #define UNICODE
 #define _UNICODE
@@ -53,12 +48,11 @@
 #include <unordered_set>
 #include <vector>
 
-// P/Invoke & NTDLL
 typedef LONG (NTAPI *PFN_NtUnlockVirtualMemory)(HANDLE, PVOID*, PSIZE_T, ULONG);
 static PFN_NtUnlockVirtualMemory pNtUnlockVirtualMemory = nullptr;
 
-// Version del recurso VERSIONINFO del propio exe. Asi la bandeja, el monitor y
-// `--version` no pueden quedarse con una version vieja escrita a mano.
+// Read the version from the executable's VERSIONINFO so the tray, monitor and
+// --version never show a hand-written stale value.
 static std::wstring GetAppVersion() {
   wchar_t path[MAX_PATH] = {};
   if (!GetModuleFileNameW(nullptr, path, MAX_PATH)) return L"";
@@ -81,7 +75,6 @@ static const wchar_t* Tr(const wchar_t* es, const wchar_t* en) {
   return g_english ? en : es;
 }
 
-// Constants
 static constexpr DWORD WM_TRAYICON = WM_APP + 1;
 static constexpr UINT_PTR TIMER_DXA = 1;
 
@@ -104,9 +97,9 @@ static constexpr DWORD PAGE_NOCACHE_OR_WC = PAGE_NOCACHE | PAGE_WRITECOMBINE;
 static constexpr DWORD PAGE_READABLE = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
                                        PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
-// Sin umbrales ni relojes que frenen el drenaje: cada pasada intenta liberar
-// TODAS las paginas frias residentes. El unico freno es el feedback de refallos:
-// una pagina/bloque que vuelve se marca caliente y se protege hasta enfriarse.
+// No thresholds or timers gate the drain: each pass tries to release every
+// cold resident page. Refault feedback is the only brake; pages that come
+// back are marked hot and stay protected until they cool.
 static constexpr uint8_t ZPC_HOT_HIT = 2;
 static constexpr uint8_t ZPC_HOT_MAX = 8;
 
@@ -135,25 +128,24 @@ struct ZpcRegRaw { uintptr_t base; size_t size; DWORD type; DWORD protect; bool 
 struct ZpcState {
   std::vector<uintptr_t> trimmed;
   std::unordered_map<uintptr_t, uint8_t> hot;
-  std::vector<uintptr_t> batch;   // paginas recortadas en la ultima pasada (para comprobar donde acabaron)
-  // Ritmo propio de cada proceso (ver DxaTick): passAt/cpuAtPass = reloj y CPU del
-  // proceso en su ultima pasada; needCpuMs = lo que debe avanzar antes de la siguiente.
+  std::vector<uintptr_t> batch;   // pages trimmed in the last pass (checked on the next one)
+  // Per-process rhythm (see DxaTick): last pass clock/CPU and the CPU budget
+  // for the next pass.
   double passAt = -1.0;
-  // Mapa de regiones reutilizado mientras el Commit del proceso no cambie: sin Commit
-  // nuevo o liberado no hay regiones privadas nuevas que recorrer (invalidacion por
-  // evento del propio proceso, no por tiempo).
+  // Region map cached while the process commit is unchanged; a new or released
+  // commit is the only thing that can add private regions to walk. Invalidated
+  // by process events, not by time.
   std::vector<ZpcRegRaw> regsCache;
   SIZE_T regsCommit = (SIZE_T)-1;
   double cpuAtPass = -1.0;
   double needCpuMs = 0.0;
-  // Cuenta unica de cada proceso, sin deuda ni tiempos:
-  //   perdida = suma de (memoria residente / memoria de Discord) * ms desde la ultima pasada
-  //   pasada cuando la perdida alcanza lo que cuesta una pasada (ms de CPU de DXA).
-  // De ahi sale solo el limite de CPU: DXA gasta como mucho el % de un nucleo que
-  // corresponde al % de la memoria de Discord que sigue residente.
+  // Single per-process score, no debt or fixed timers:
+  //   loss = sum(resident memory / Discord memory) * ms since the last pass
+  //   run a pass when loss reaches the measured cost of a pass (DXA CPU ms).
+  // This bounds DXA to its share of Discord's resident memory.
   double loss = 0.0, lossWs = 0.0, lossAt = -1.0;
-  // Cuanto suele crecer este proceso entre miradas (MB y ms acumulados): decide cada cuanto
-  // merece la pena mirarlo. Uno que no crece no cuesta CPU.
+  // Observed growth between looks (MB and ms): decides how often the process
+  // is worth sampling. A process that does not grow costs no CPU.
   double growMB = 0.0, growMs = 0.0;
   double LookEveryMs(double lookMs, double totMemMB) const {
     return growMB > 0.0 ? std::sqrt(2.0 * lookMs * growMs * totMemMB / growMB) : 1e300;
@@ -163,13 +155,13 @@ struct ZpcState {
     if (lossAt >= 0.0) loss += 0.5 * (lossWs + wsNowMB) / totMemMB * (nowS - lossAt) * 1000.0;
     lossAt = nowS; lossWs = wsNowMB;
   }
-  // Fallos de pagina del proceso al terminar su ultima pasada y paginas que recorto.
-  // Si no recorto nada, no ha entrado ni una pagina desde entonces y no queda proteccion
-  // por enfriar, otra pasada no puede liberar nada (ver Quiet()).
+  // Page faults at the end of the last pass and pages trimmed. If nothing was
+  // trimmed, no page entered and no protection is left to cool, so another
+  // pass cannot free anything (see Quiet()).
   DWORD faultsAtPass = 0;
   int64_t lastGot = -1;
-  // Aprendizaje: nivel de proteccion usado en la ultima pasada, a evaluar en la siguiente
-  // (cuando se ve cuanto de lo recortado volvio).
+  // Learning: protection level used in the last pass, evaluated on the next
+  // one when the refault cost is known.
   int armPending = -1, ctxRole = 0, ctxState = 0;
   int64_t gotPending = 0;
   double costPending = 0.0;
@@ -177,23 +169,22 @@ struct ZpcState {
     return lastGot == 0 && faultsNow == faultsAtPass && hot.empty();
   }
   double privResMB = 0.0;
-  // Una pagina que Discord tenia en RAM justo antes de la ultima pasada. En la siguiente, si sigue
-  // fuera, DXA la lee y mide lo que cuesta de verdad traerla de vuelta (ver FaultProbe::Real).
+  // A page Discord had in RAM before the last pass. If it is still out next
+  // time, DXA reads it and measures the real refault cost (see FaultProbe::Real).
   uintptr_t probePage = 0;
 };
 
-// Global state
 static HWND g_hwnd = nullptr;
 static NOTIFYICONDATAW g_nid = {};
 static HICON g_icon = nullptr;
 static HANDLE g_mutex = nullptr;
 static bool g_dxaEnabled = true;
 static bool g_singleAppCoupled = true;
-static bool g_discordLoaded = false;   // la ventana principal de Discord ya muestra algo (ver DiscordLoaded)
-static DWORD g_bootFgTick = 0;         // cuando DXA vio por primera vez a Discord delante mientras cargaba
+static bool g_discordLoaded = false;   // main Discord window is past its loading title (see DiscordLoaded)
+static DWORD g_bootFgTick = 0;         // first time DXA saw Discord foreground while loading
 static bool g_discordSeenRunning = false;
 static double g_discordGoneSince = -1.0;
-static bool g_failOpenAfterExit = false;   // ya se repuso el "fail open" tras cerrarse Discord
+static bool g_failOpenAfterExit = false;   // fail-open was restored after Discord closed
 static bool g_keepAwake = false;
 static DWORD g_lastInputTick = 0;
 static HWINEVENTHOOK g_evHookFg = nullptr, g_evHookMin = nullptr;
@@ -222,9 +213,9 @@ static std::unordered_set<DWORD> g_discordPidSet;
 static std::vector<PSAPI_WORKING_SET_EX_INFORMATION> g_wsExBuf(PAGEIN_BATCH_PAGES);
 static std::vector<uint8_t> g_pageInBuf(1024 * 1024);
 static std::vector<uintptr_t> g_nextBuf;
-static std::vector<ULONG_PTR> g_wsRaw;          // buffer crudo de QueryWorkingSet
-static std::vector<uintptr_t> g_resident;       // paginas residentes (ordenadas) del proceso actual
-static std::vector<uintptr_t> g_regAddr;        // paginas a mirar dentro de una region
+static std::vector<ULONG_PTR> g_wsRaw;          // raw QueryWorkingSet buffer
+static std::vector<uintptr_t> g_resident;       // resident pages (sorted) of the current process
+static std::vector<uintptr_t> g_regAddr;        // pages to inspect inside one region
 static std::vector<ULONG_PTR> g_attr(4096);
 static std::vector<int> g_attrIdx(4096);
 static bool LoadResident(HANDLE h, std::vector<uintptr_t> &out) {
@@ -254,9 +245,9 @@ static double NowSec() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_t0).count();
 }
 
-// CPU que ha gastado de verdad este hilo, en ms. El reloj no sirve para saber lo que cuesta
-// DXA: si Windows lo deja esperando, el reloj sigue corriendo y DXA creia haber gastado una CPU
-// que no gasto, y frenaba para compensarla. La frecuencia del contador se mide en este PC.
+// CPU actually spent by this thread, in ms. Wall time is misleading: when
+// Windows parks the thread, the clock keeps running and DXA would overcount the
+// work and slow itself down. TSC frequency is calibrated on this PC.
 static double CpuMs() {
   struct Base { unsigned long long tsc; double at; Base() : tsc(__builtin_ia32_rdtsc()), at(NowSec()) {} };
   static const Base b;
@@ -305,10 +296,65 @@ static void SaveLanguage() {
   if (f) f << (g_english ? "en" : "es");
 }
 
-// Datos de la instancia de Discord que gobierna DiscordX. Van aparte de los del
-// Discord oficial para que las dos apps puedan estar abiertas a la vez.
 static std::wstring GetGovernedDiscordDataDir() {
   return GetDataDir() + L"\\DiscordData";
+}
+
+static std::wstring GovernedPidPath() {
+  return GetDataDir() + L"\\discord.pid";
+}
+
+static void ClearGovernedPid() {
+  DeleteFileW(GovernedPidPath().c_str());
+}
+
+// Remember the governed Discord PID and creation time so a new DiscordX process
+// can find the instance left open by the previous one. The creation time rejects
+// PID reuse.
+static void SaveGovernedPid(HANDLE process, DWORD pid) {
+  FILETIME created = {}, exited = {}, kernel = {}, user = {};
+  if (!GetProcessTimes(process, &created, &exited, &kernel, &user)) return;
+  ULARGE_INTEGER t = {};
+  t.LowPart = created.dwLowDateTime;
+  t.HighPart = created.dwHighDateTime;
+  std::ofstream f(GovernedPidPath().c_str(), std::ios::binary | std::ios::trunc);
+  if (f) f << pid << " " << t.QuadPart;
+}
+
+static bool IsDiscordProcess(HANDLE process) {
+  wchar_t path[MAX_PATH] = {};
+  DWORD n = MAX_PATH;
+  if (!process || !QueryFullProcessImageNameW(process, 0, path, &n)) return false;
+  const wchar_t *base = wcsrchr(path, L'\\');
+  return _wcsicmp(base ? base + 1 : path, L"Discord.exe") == 0;
+}
+
+static bool ValidGovernedPid(DWORD pid, ULONGLONG created) {
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!h) return false;
+  bool ok = IsDiscordProcess(h);
+  if (ok) {
+    FILETIME ftCreated = {}, ftExited = {}, ftKernel = {}, ftUser = {};
+    ULARGE_INTEGER t = {};
+    if (GetProcessTimes(h, &ftCreated, &ftExited, &ftKernel, &ftUser)) {
+      t.LowPart = ftCreated.dwLowDateTime;
+      t.HighPart = ftCreated.dwHighDateTime;
+      ok = t.QuadPart == created;
+    } else {
+      ok = false;
+    }
+  }
+  CloseHandle(h);
+  return ok;
+}
+
+static bool LoadGovernedPid(DWORD &pid, ULONGLONG &created) {
+  std::ifstream f(GovernedPidPath().c_str(), std::ios::binary);
+  unsigned long long p = 0, c = 0;
+  if (!(f >> p >> c)) return false;
+  pid = (DWORD)p;
+  created = c;
+  return true;
 }
 
 static std::wstring GetInstallDir() {
@@ -361,13 +407,11 @@ static std::wstring Utf8ToW(const std::string &s) {
   return w;
 }
 
-// ============================================================================
-// Estado real de las paginas y coste real de un refallo en este PC
-// ============================================================================
-// Para una pagina fuera del working set, QueryWorkingSetEx tambien dice donde esta:
-// bits 22-23 = 1 (sigue en RAM, en transicion; bit 27 = lista modificada) o 2 (solo en la
-// compresion de Windows / paginacion). Modificada = todavia ocupa RAM; standby = RAM
-// disponible, con copia comprimida; 2 = solo queda la copia comprimida.
+// Page location and real refault cost on this PC. For a non-resident page,
+// QueryWorkingSetEx also says where it is: bits 22-23 = 1 (still in RAM,
+// transition; bit 27 = modified list) or 2 (only Windows compression/store).
+// Modified still occupies RAM; standby is available RAM with a compressed copy;
+// 2 means only the compressed copy remains.
 enum class PageLoc { Resident, Modified, Standby, Store, None };
 static PageLoc PageLocation(ULONG_PTR f) {
   if (f & 1) return PageLoc::Resident;
@@ -378,10 +422,10 @@ static PageLoc PageLocation(ULONG_PTR f) {
   }
 }
 
-// DXA saca de su propio working set dos bloques de prueba y mide cuanto tarda en
-// recuperarlos: uno vuelve enseguida desde RAM (standby/modificada) y el otro se deja
-// fuera hasta que Windows lo tenga solo comprimido. El coste de un refallo de Discord es
-// la mezcla de los dos segun donde esten de verdad sus paginas recortadas.
+// DXA takes two probe blocks out of its own working set and measures how long
+// they take to come back: one returns from RAM (standby/modified), the other is
+// left out until Windows keeps only a compressed copy. Discord's refault cost is
+// the mix of both, based on where its trimmed pages really are.
 namespace CompProbe { static void Own(const uint8_t *page); }
 namespace FaultProbe {
   constexpr size_t PAGES = 64;
@@ -393,7 +437,7 @@ namespace FaultProbe {
     if (!p.buf) {
       p.buf = (uint8_t *)VirtualAlloc(nullptr, PAGES * 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
       if (!p.buf) return;
-      // Contenido mitad ruido, mitad ceros: se comprime parecido a los datos de Discord.
+      // Half noise, half zeros: compresses like Discord data.
       uint32_t x = GetTickCount() | 1;
       for (size_t i = 0; i < PAGES * 1024; i++) {
         x = x * 1664525u + 1013904223u;
@@ -416,7 +460,7 @@ namespace FaultProbe {
       hit += wantStore ? (l == PageLoc::Store) : (l == PageLoc::Modified || l == PageLoc::Standby);
     }
     if (hit < PAGES) {
-      if (!wantStore) p.out = false;   // ya volvio o ya se comprimio: se repite la prueba
+      if (!wantStore) p.out = false;   // already back or compressed; retry the probe
       return;
     }
     auto t0 = std::chrono::steady_clock::now();
@@ -430,18 +474,17 @@ namespace FaultProbe {
   }
   static void Release() { Push(soft); Push(store); }
   static void Measure() { Pull(soft, false); Pull(store, true); if (soft.buf && !soft.out) CompProbe::Own(soft.buf); }
-  // Lo que cuesta de verdad que Discord recupere una pagina que DXA le quito: se lee una de sus
-  // paginas recortadas en la pasada anterior y que sigue fuera, y se mide cuanto tarda. Con RAM
-  // de sobra vuelve desde la RAM o la compresion de Windows; con la memoria llena, Windows ya la
-  // ha mandado al disco y tarda cientos de veces mas. Las sondas de arriba son paginas de DXA
-  // recien sacadas y nunca llegan al disco: sin esta medida DXA veia gratis lo que en un PC con poca RAM no lo es.
+  // Real cost of Discord recovering a page DXA trimmed: read one of its trimmed
+  // pages that is still out and time it. With free RAM it comes from RAM or
+  // Windows compression; under memory pressure Windows may have sent it to disk,
+  // where it costs hundreds of times more. The probes above never reach disk.
   static Probe real;
   static void Real(HANDLE h, uintptr_t pa) {
     PSAPI_WORKING_SET_EX_INFORMATION w = {};
     w.VirtualAddress = (PVOID)pa;
     if (!pa || !QueryWorkingSetEx(h, &w, sizeof(w))) return;
     PageLoc l = PageLocation(w.VirtualAttributes.Flags);
-    if (l == PageLoc::Resident || l == PageLoc::None) return;   // ya volvio sola, o ya no existe
+    if (l == PageLoc::Resident || l == PageLoc::None) return;   // already resident, or gone
     static uint8_t buf[4096];
     SIZE_T rd = 0;
     auto t0 = std::chrono::steady_clock::now();
@@ -451,31 +494,23 @@ namespace FaultProbe {
     real.n += 1.0;
     real.meanMs += (std::chrono::duration<double, std::milli>(t1 - t0).count() - real.meanMs) / real.n;
   }
-  // ms que cuesta cada pagina que vuelve a Discord: lo medido en sus propias paginas, o la sonda
-  // de RAM mientras aun no hay ninguna medida.
+  // ms per page coming back to Discord: measured on its own pages, or the RAM
+  // probe until a real measurement exists.
   static double RefaultMs() { return real.n > 0.0 ? real.meanMs : soft.meanMs; }
-  // fStore = fraccion de lo recortado que hoy solo esta comprimida.
+  // fStore = fraction of trimmed pages currently only compressed.
   static double CostMs(double fStore) {
     double st = store.n > 0.0 ? store.meanMs : soft.meanMs;
     return soft.meanMs * (1.0 - fStore) + st * fStore;
   }
 }
 
-// ============================================================================
-// Aprendizaje de la proteccion de paginas (por tipo de proceso y estado)
-// ============================================================================
-// Para cada (rol del proceso, estado de Discord) DXA aprende que nivel de proteccion
-// rinde mas en ESTE PC. Nivel p: se protege la pagina/bloque con calor >= p
-// (1 = protege todo lo que volvio alguna vez; HOT_MAX+1 = no protege nada).
-// Recompensa de una pasada, medida al llegar la siguiente:
-//     MB liberados netos (recortados - los que volvieron)
-//   / ms de CPU (coste de la pasada de DXA + refallos * coste real de un refallo)
-// Sin pesos ni topes: es la RAM que DXA consigue por cada ms de CPU que cuesta.
-// Eleccion: UCB1 (media + desviacion del contexto * sqrt(2 ln N / n)); cada nivel se
-// prueba una vez antes de comparar. Se guarda en dxa-aprendizaje.txt cuando cambia el
-// mejor nivel de algun contexto y al salir.
+// Learns the best page-protection level per (process role, Discord state) on
+// this PC. Level p protects pages/chunks with heat >= p (1 = everything that
+// ever returned; HOT_MAX+1 = nothing). Reward = net MB freed / CPU ms spent
+// (pass + refaults). UCB1 with one trial per level; persisted when the best
+// level for a context changes and on exit.
 namespace DxaLearn {
-  constexpr int ROLES = 8, STATES = 4, ARMS = ZPC_HOT_MAX + 1;   // niveles 1..HOT_MAX+1
+  constexpr int ROLES = 8, STATES = 4, ARMS = ZPC_HOT_MAX + 1;   // levels 1..HOT_MAX+1
   struct Arm { double n = 0.0, mean = 0.0, m2 = 0.0; };
   static Arm A[ROLES][STATES][ARMS];
   static int bestSaved[ROLES][STATES];
@@ -512,8 +547,8 @@ namespace DxaLearn {
     }
     for (int r = 0; r < ROLES; r++) for (int s = 0; s < STATES; s++) bestSaved[r][s] = Best(r, s);
   }
-  // safe: no explorar (proceso critico para la voz en llamada): usa lo mejor conocido o
-  // el nivel mas protector si aun no hay nada aprendido.
+  // safe: no exploration for voice-critical processes; use the best known level
+  // or the most protective one when nothing has been learned yet.
   static int Choose(int r, int s, bool safe) {
     if (!loaded) Load();
     if (safe) { int b = Best(r, s); return b < 0 ? 0 : b; }
@@ -544,9 +579,6 @@ namespace DxaLearn {
   }
 }
 
-// ============================================================================
-// Logging & System Helpers
-// ============================================================================
 static bool GetSystemMemory(DWORD &loadPct, double &availMB, double &totalMB) {
   MEMORYSTATUSEX ms = {};
   ms.dwLength = sizeof(ms);
@@ -617,15 +649,12 @@ static void SetMemoryPriority(HANDLE h, ULONG prio) {
   SetProcessInformation(h, ProcessMemoryPriority, &info, sizeof(info));
 }
 
-// ============================================================================
-// Process & Window Helpers (Job Object isolation — zero interference with Official Discord)
-// ============================================================================
 static HANDLE g_managedJob = nullptr;
-// DXA solo actua en el Discord que abre DiscordX (g_managedJob). El Discord oficial
-// abierto aparte no entra en el Job y no se toca.
+// DXA only touches DiscordX's own Discord. The official Discord runs outside
+// the job and is ignored.
 
-// Procesos con ese nombre. Windows 11 24H2 tiene una lista basica (252) que cuesta microsegundos;
-// si no existe se usa la completa (5). Antes: Toolhelp, ~9 ms de CPU en cada pasada.
+// Process list by name. Windows 11 24H2 has a fast basic list (class 252); if
+// unavailable, fall back to the full list (class 5). Toolhelp cost ~9 ms/pass.
 static std::atomic<bool> g_fastPids{true};
 static bool PidsByName(const wchar_t *name, std::vector<DWORD> &out) {
   typedef LONG (NTAPI *PFN_Q)(ULONG, PVOID, ULONG, PULONG);
@@ -666,17 +695,18 @@ static void EnsureManagedJob() {
 }
 
 static std::unordered_map<DWORD, bool> g_pidInJob;
-// g_pidInJob lo usan el hilo principal (DxaTick) y el hilo de prioridad de arranque a la vez:
-// sin este cerrojo el swap concurrente corrompia el heap (0xc0000374 en el primer segundo).
+// g_pidInJob is shared by DxaTick and the boot-priority thread; without this
+// lock concurrent map swaps corrupted the heap.
 static std::mutex g_pidInJobMx;
-// Sin cache temporal: cada barrido ve al instante los renderers/procesos nuevos de Discord.
+// No time cache: every scan sees new Discord renderers immediately.
 static std::vector<DWORD> GetDiscordPidsSnap();
-// Discord lanzado por DiscordX vive en g_managedJob: el kernel ya sabe que procesos son.
-// Leer la lista del Job cuesta microsegundos; la instantanea de todos los procesos del
-// sistema (Toolhelp) costaba 13-16 ms y se pagaba en cada pasada de DXA.
+// Discord launched by DiscordX lives in g_managedJob: reading the job list
+// costs microseconds, while a full Toolhelp snapshot cost 13-16 ms per pass.
 static std::unordered_map<DWORD, bool> g_jobPidIsDiscord;
-static std::atomic<size_t> g_jobOther{0};   // procesos del Job que no son Discord.exe (Update.exe, instaladores...)
-static std::vector<DWORD> GetDiscordPids() {
+static std::atomic<size_t> g_jobOther{0};   // job processes that are not Discord.exe (Update.exe, installers...)
+static std::vector<DWORD> FindGovernedDiscordPids();
+static std::vector<DWORD> GetDiscordPidsCachedFallback();
+static std::vector<DWORD> GetJobDiscordPids() {
   if (!g_managedJob) return {};
   std::vector<uint8_t> buf(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + 256 * sizeof(ULONG_PTR));
   for (;;) {
@@ -709,7 +739,7 @@ static std::vector<DWORD> GetDiscordPids() {
         CloseHandle(hp);
       }
     }
-    if (known) seen[pid] = isD;   // si no se pudo leer, se vuelve a mirar la proxima vez
+    if (known) seen[pid] = isD;   // if the name could not be read, retry next time
     if (isD) pids.push_back(pid);
   }
   g_jobOther = lst->NumberOfProcessIdsInList - pids.size();
@@ -741,6 +771,13 @@ static std::vector<DWORD> GetDiscordPidsSnap() {
   return pids;
 }
 
+// Prefer the fast job list; after a DiscordX restart, fall back to profile
+// detection so the existing instance is still governed.
+static std::vector<DWORD> GetDiscordPids() {
+  auto pids = GetJobDiscordPids();
+  if (!pids.empty()) return pids;
+  return GetDiscordPidsCachedFallback();
+}
 static bool IsUpdaterRunning() {
   bool running = false;
   HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -797,9 +834,20 @@ static HWND FindDiscordWindow(const std::unordered_set<DWORD> &pids, bool &shown
   return ctx.found;
 }
 
-// Discord ha terminado de cargar cuando su ventana principal deja de llamarse "Discord": entonces
-// pone el titulo de lo que muestra ("Amigos - Discord", "#canal | Servidor - Discord"). La ventana
-// de carga se llama "Discord Updater". Vale tambien con la ventana oculta o minimizada.
+static bool FocusDiscordWindow(const std::vector<DWORD> &pids) {
+  if (pids.empty()) return false;
+  std::unordered_set<DWORD> pset(pids.begin(), pids.end());
+  bool shown = false;
+  HWND h = FindDiscordWindow(pset, shown);
+  if (!h) return false;
+  ShowWindow(h, SW_RESTORE);
+  SetForegroundWindow(h);
+  return true;
+}
+
+// Discord is loaded when its main window stops being titled "Discord" and shows
+// content ("Friends - Discord", "#channel | Server - Discord"). The loading
+// window is "Discord Updater"; hidden or minimized windows count too.
 struct LoadedCtx { const std::unordered_set<DWORD> *pids; bool loaded = false; };
 static BOOL CALLBACK EnumLoadedWin(HWND h, LPARAM lp) {
   auto *c = reinterpret_cast<LoadedCtx*>(lp);
@@ -808,7 +856,7 @@ static BOOL CALLBACK EnumLoadedWin(HWND h, LPARAM lp) {
   if (c->pids->find(pid) == c->pids->end() || GetWindow(h, GW_OWNER) != nullptr) return TRUE;
   wchar_t cls[64] = {}, t[256] = {};
   if (GetClassNameW(h, cls, 64) <= 0 || wcsncmp(cls, L"Chrome_WidgetWin_", 17) != 0) return TRUE;
-  // Mientras carga se llama "Discord" o "discord", segun el momento.
+  // While loading it is "Discord" or "discord", depending on the moment.
   if (GetWindowTextW(h, t, 256) <= 0 || _wcsicmp(t, L"Discord") == 0 || _wcsicmp(t, L"Discord Updater") == 0) return TRUE;
   c->loaded = true;
   return FALSE;
@@ -835,40 +883,110 @@ static bool IsFullscreenGameActive() {
   return false;
 }
 
-// Fast role classification via kernel ProcessCommandLineInformation (class 60, zero WMI, x86+x64 safe)
+static std::wstring ProcessCommandLine(DWORD pid) {
+  std::wstring out;
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!h) return out;
+  ULONG retLen = 0;
+  std::vector<uint8_t> buf(4096);
+  LONG st = NtQueryInformationProcess(h, (PROCESSINFOCLASS)60, buf.data(), (ULONG)buf.size(), &retLen);
+  if ((uint32_t)st == 0xC0000004u || (uint32_t)st == 0xC0000023u) {
+    if (retLen > 0 && retLen < 65536) {
+      buf.resize(retLen + 64);
+      st = NtQueryInformationProcess(h, (PROCESSINFOCLASS)60, buf.data(), (ULONG)buf.size(), &retLen);
+    }
+  }
+  if (st == 0) {
+    auto *us = reinterpret_cast<UNICODE_STRING*>(buf.data());
+    if (us->Buffer && us->Length > 0) out.assign(us->Buffer, us->Length / sizeof(wchar_t));
+  }
+  CloseHandle(h);
+  return out;
+}
+
 static ProcRole ClassifyProcessRole(DWORD pid) {
   auto it = g_roleCache.find(pid);
   if (it != g_roleCache.end()) return it->second;
   ProcRole role = ProcRole::Other;
-  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-  if (h) {
-    ULONG retLen = 0;
-    std::vector<uint8_t> buf(4096);
-    LONG st = NtQueryInformationProcess(h, (PROCESSINFOCLASS)60, buf.data(), (ULONG)buf.size(), &retLen);
-    if ((uint32_t)st == 0xC0000004u || (uint32_t)st == 0xC0000023u) {
-      if (retLen > 0 && retLen < 65536) {
-        buf.resize(retLen + 64);
-        st = NtQueryInformationProcess(h, (PROCESSINFOCLASS)60, buf.data(), (ULONG)buf.size(), &retLen);
-      }
-    }
-    if (st == 0) {
-      auto *us = reinterpret_cast<UNICODE_STRING*>(buf.data());
-      if (us->Buffer && us->Length > 0) {
-        std::wstring cmd(us->Buffer, us->Length / sizeof(wchar_t));
-        std::transform(cmd.begin(), cmd.end(), cmd.begin(), ::towlower);
-        if (cmd.find(L"--type=renderer") != std::wstring::npos) role = ProcRole::Renderer;
-        else if (cmd.find(L"--type=gpu-process") != std::wstring::npos) role = ProcRole::Gpu;
-        else if (cmd.find(L"audioservice") != std::wstring::npos) role = ProcRole::Audio;
-        else if (cmd.find(L"videocapture") != std::wstring::npos || cmd.find(L"video_capture") != std::wstring::npos) role = ProcRole::VideoCapture;
-        else if (cmd.find(L"networkservice") != std::wstring::npos || cmd.find(L"network.mojom") != std::wstring::npos) role = ProcRole::Network;
-        else if (cmd.find(L"crashpad") != std::wstring::npos) role = ProcRole::Crashpad;
-        else if (cmd.find(L"--type=") == std::wstring::npos) role = ProcRole::Main;
-      }
-    }
-    CloseHandle(h);
+  std::wstring cmd = ProcessCommandLine(pid);
+  if (!cmd.empty()) {
+    std::transform(cmd.begin(), cmd.end(), cmd.begin(), ::towlower);
+    if (cmd.find(L"--type=renderer") != std::wstring::npos) role = ProcRole::Renderer;
+    else if (cmd.find(L"--type=gpu-process") != std::wstring::npos) role = ProcRole::Gpu;
+    else if (cmd.find(L"audioservice") != std::wstring::npos) role = ProcRole::Audio;
+    else if (cmd.find(L"videocapture") != std::wstring::npos || cmd.find(L"video_capture") != std::wstring::npos) role = ProcRole::VideoCapture;
+    else if (cmd.find(L"networkservice") != std::wstring::npos || cmd.find(L"network.mojom") != std::wstring::npos) role = ProcRole::Network;
+    else if (cmd.find(L"crashpad") != std::wstring::npos) role = ProcRole::Crashpad;
+    else if (cmd.find(L"--type=") == std::wstring::npos) role = ProcRole::Main;
   }
   g_roleCache[pid] = role;
   return role;
+}
+
+// Find DiscordX's Discord even if this process no longer owns the job (for
+// example, DiscordX was closed and reopened). The official Discord uses another
+// profile and is ignored.
+static std::vector<DWORD> FindGovernedDiscordPids() {
+  std::vector<DWORD> all;
+  if (!PidsByName(L"Discord.exe", all)) return {};
+  std::unordered_set<DWORD> governed;
+  for (DWORD pid : GetJobDiscordPids()) governed.insert(pid);
+
+  DWORD savedPid = 0;
+  ULONGLONG savedCreated = 0;
+  if (LoadGovernedPid(savedPid, savedCreated)) {
+    if (ValidGovernedPid(savedPid, savedCreated)) governed.insert(savedPid);
+    else ClearGovernedPid();
+  }
+
+  std::wstring marker = GetGovernedDiscordDataDir();
+  std::transform(marker.begin(), marker.end(), marker.begin(), ::towlower);
+  for (DWORD pid : all) {
+    std::wstring cmd = ProcessCommandLine(pid);
+    std::transform(cmd.begin(), cmd.end(), cmd.begin(), ::towlower);
+    if (cmd.find(marker) != std::wstring::npos) governed.insert(pid);
+  }
+  return std::vector<DWORD>(governed.begin(), governed.end());
+}
+
+static double g_governedFallbackAt = -1.0;
+static std::vector<DWORD> g_governedFallbackPids;
+
+static std::vector<DWORD> GetDiscordPidsCachedFallback() {
+  const double now = NowSec();
+  if (g_governedFallbackAt >= 0.0 && (now - g_governedFallbackAt) < 3.0) return g_governedFallbackPids;
+  g_governedFallbackPids = FindGovernedDiscordPids();
+  g_governedFallbackAt = now;
+  return g_governedFallbackPids;
+}
+
+// Move existing governed processes into this session's job when possible. A
+// process already in an old job cannot be moved; the PID file and profile
+// detection still keep it governed in software.
+static void AttachGovernedToJob(const std::vector<DWORD> &pids) {
+  if (pids.empty()) return;
+  g_governedFallbackAt = -1.0;
+  g_governedFallbackPids.clear();
+  EnsureManagedJob();
+  if (!g_managedJob) return;
+  for (DWORD pid : pids) {
+    HANDLE h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) continue;
+    BOOL inAnyJob = FALSE;
+    const bool canAttach = !IsProcessInJob(h, nullptr, &inAnyJob) || !inAnyJob;
+    if (canAttach) {
+      BOOL inJob = FALSE;
+      if (!IsProcessInJob(h, g_managedJob, &inJob) || !inJob) {
+        if (!AssignProcessToJobObject(g_managedJob, h)) {
+          const DWORD err = GetLastError();
+          if (err != ERROR_ACCESS_DENIED)
+            LogRow("abrir", "no se pudo gobernar un Discord ya abierto (error " + std::to_string(err) + ")");
+        }
+      }
+    }
+    if (ClassifyProcessRole(pid) == ProcRole::Main) SaveGovernedPid(h, pid);
+    CloseHandle(h);
+  }
 }
 
 static bool FindLatestDiscordExe(std::wstring &outExe, std::wstring &outDir) {
@@ -898,8 +1016,9 @@ static void StartBootPriorityBoost() {
   std::thread([]() {
     auto tStart = std::chrono::steady_clock::now();
     std::unordered_set<DWORD> boosted;
-    // Hasta que Discord termina de cargar, no solo hasta que sale su ventana de carga: lo mas pesado
-    // viene despues. El limite de tiempo solo evita dejarlo en prioridad alta si nunca cambia el titulo.
+    // Wait until Discord finishes loading, not just until its splash appears:
+    // the heaviest work comes after. The time limit only avoids leaving it
+    // boosted if the title never changes.
     while (std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count() < 30.0) {
       auto pids = GetDiscordPids();
       std::unordered_set<DWORD> pset(pids.begin(), pids.end());
@@ -954,8 +1073,9 @@ static void StartParallelFilePrewarm(const std::wstring &appDir) {
     wchar_t appData[MAX_PATH] = {};
     if (GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH) > 0) {
       std::wstring baseApp = std::wstring(appData) + L"\\discord";
-      // Add core.asar and startup .node modules for the active Discord version
-      // Discord los guarda ahora en app-x\modules; antes, en %APPDATA%\discord\<version>\modules.
+      // core.asar and startup .node modules for the active Discord version.
+      // Discord now keeps them in app-x\modules; older builds used
+      // %APPDATA%\discord\<version>\modules.
       size_t pos = appDir.rfind(L"app-");
       if (pos != std::wstring::npos) {
         std::wstring modRoot = appDir + L"\\modules";
@@ -1015,13 +1135,11 @@ static bool AnyDiscordExeRunning() {
   return !PidsByName(L"Discord.exe", all) || !all.empty();
 }
 
-// Si el servidor de actualizaciones de Discord no responde (red caida, bloqueo HTTPS...), el splash
-// reintenta para siempre ("Update failed - retrying"). Discord trae su propio "fail open": con
-// DESKTOP_TTI_UPDATE_CHECK_DEADLINE_MS > 0 en settings.json, pasado ese plazo arranca la version ya
-// instalada (solo si la ultima actualizacion correcta tiene todos sus modulos). Por defecto vale 0.
-// Se pone si la clave no existe o vale 0 (respeta un valor positivo puesto por el usuario) y con
-// la instancia de DiscordX cerrada. El Discord oficial usa otro settings.json y no se toca.
-// Devuelve false solo si no pudo mirar porque la instancia de DiscordX sigue abierta.
+// If Discord's update server is unreachable, the splash retries forever
+// ("Update failed - retrying"). Discord's own fail-open starts the installed
+// version after DESKTOP_TTI_UPDATE_CHECK_DEADLINE_MS. Set it when missing or 0,
+// never override a positive user value, and only while Discord is closed.
+// Returns false only when the governed instance is still running.
 static bool EnsureUpdateFailOpen() {
   static const char *KEY = "\"DESKTOP_TTI_UPDATE_CHECK_DEADLINE_MS\"";
   std::wstring path = GetGovernedDiscordDataDir() + L"\\discord\\settings.json";
@@ -1037,8 +1155,9 @@ static bool EnsureUpdateFailOpen() {
   std::string out;
   size_t at = s.find(KEY);
   if (at != std::string::npos) {
-    // Discord reescribe la clave con 0 (su valor por defecto: sin "fail open") desde sus propios
-    // ajustes remotos. Un 0 no es una eleccion del usuario: se cambia. Un valor positivo se respeta.
+    // Discord rewrites the key to 0 (its default: no fail-open) from its own
+    // remote settings. A 0 is not a user choice: replace it. A positive value is
+    // respected.
     size_t v = s.find(':', at + strlen(KEY));
     if (v == std::string::npos) return true;
     v++;
@@ -1070,20 +1189,20 @@ static bool EnsureUpdateFailOpen() {
   return true;
 }
 
-// Descarga el instalador de Discord desde su web, comprueba que lo firma Discord Inc. y lo ejecuta.
-// Discord no se incluye dentro de DiscordX: no se puede redistribuir.
+// Downloads Discord's installer, verifies the Discord Inc. signature and runs
+// it. Discord is not bundled because it cannot be redistributed.
 #ifndef DX_SETUP_URL
 #define DX_SETUP_URL L"https://discord.com/api/downloads/distributions/app/installers/latest?channel=stable&platform=win&arch=x64"
 #endif
-// Al instalarse, Discord se anade siempre al inicio de Windows y borra la marca con la que Windows lo
-// tenia desactivado. Al actualizarse no lo hace: respeta lo que haya. Como DiscordX lo instala en
-// silencio, deja ese ajuste como estaba antes de instalar: si Discord no arrancaba con Windows, sigue
-// sin hacerlo, y se puede activar en Discord (Ajustes > Configuracion de Windows).
+// On install, Discord always adds itself to Windows startup and clears the
+// disabled flag; updates respect the existing setting. DiscordX installs
+// silently, so it restores the startup state from before installation. Users
+// can enable it later in Discord's Windows settings.
 struct DiscordAutoStart {
   static constexpr const wchar_t *RUN = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
   static constexpr const wchar_t *APPROVED = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
   bool run = false;
-  std::vector<BYTE> approval;   // vacio si Windows no tenia marca para Discord
+  std::vector<BYTE> approval;   // empty if Windows had no approval entry for Discord
   void Save() {
     run = RegGetValueW(HKEY_CURRENT_USER, RUN, L"Discord", RRF_RT_ANY, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
     DWORD sz = 0;
@@ -1160,7 +1279,7 @@ namespace DiscordSetup {
     return cancel ? CANCELLED : out;
   }
 
-  // Firma valida para Windows y a nombre de Discord Inc.
+  // Valid Windows signature and signed by Discord Inc.
   static bool SignedByDiscord(const std::wstring &path, HANDLE file) {
     WINTRUST_FILE_INFO fi = {}; fi.cbStruct = sizeof(fi); fi.pcwszFilePath = path.c_str(); fi.hFile = file;
     WINTRUST_DATA wd = {}; wd.cbStruct = sizeof(wd);
@@ -1189,7 +1308,7 @@ namespace DiscordSetup {
     std::wstring setup = dir + L"\\DiscordSetup.exe";
     Result out = Download(setup);
     if (out == DONE) {
-      // El archivo queda abierto sin permitir cambios desde que se comprueba hasta que se ejecuta.
+      // Keep the file open without write sharing from verification until launch.
       HANDLE f = CreateFileW(setup.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
       if (f == INVALID_HANDLE_VALUE) out = NO_DISK;
       else {
@@ -1278,7 +1397,7 @@ namespace DiscordSetup {
     while (IsWindow(w) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
       if (!IsDialogMessageW(w, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     }
-    if (IsWindow(w)) { cancel = true; DestroyWindow(w); PostQuitMessage(0); }   // salida pedida durante la descarga
+    if (IsWindow(w)) { cancel = true; DestroyWindow(w); PostQuitMessage(0); }   // exit requested during download
     worker.join();
     if (font) DeleteObject(font);
     return (Result)result.load();
@@ -1317,8 +1436,8 @@ static bool InstallOfficialDiscordIfMissing() {
   return r == DiscordSetup::DONE;
 }
 
-// Discord oficial con sus datos de siempre, fuera del Job de DXA. Si ya esta
-// abierto, Windows enfoca esa ventana en vez de abrir otra.
+// Official Discord with its normal data, outside DXA's job. If it is already
+// open, Windows focuses that window instead of opening another.
 static void LaunchUngovernedDiscord() {
   std::wstring exe, dir;
   if (!FindLatestDiscordExe(exe, dir)) {
@@ -1329,35 +1448,39 @@ static void LaunchUngovernedDiscord() {
 }
 
 static void LaunchOfficialDiscord(bool startMinimized = false) {
-  if (g_hwnd) SetTimer(g_hwnd, TIMER_DXA, 1, nullptr);   // DXA puede estar dormido mucho rato
-  if (!startMinimized) {
-    auto pids = GetDiscordPids();
-    if (!pids.empty()) {
-      std::unordered_set<DWORD> pset(pids.begin(), pids.end());
-      bool shown = false;
-      HWND h = FindDiscordWindow(pset, shown);
-      if (h) {
-        ShowWindow(h, SW_RESTORE);
-        SetForegroundWindow(h);
-        return;
-      }
-    }
-  }
+  if (g_hwnd) SetTimer(g_hwnd, TIMER_DXA, 1, nullptr);
+
+  // Serialize launches between DiscordX processes; the launcher mutex is
+  // created after some startup paths can already request a launch.
+  struct LaunchLock {
+    HANDLE h = CreateMutexW(nullptr, FALSE, L"Local\\DiscordX-Discord-Launch-v21");
+    bool owned = false;
+    LaunchLock() { if (h) owned = WaitForSingleObject(h, 60000) == WAIT_OBJECT_0; }
+    ~LaunchLock() { if (owned) ReleaseMutex(h); if (h) CloseHandle(h); }
+  } launchLock;
+
+  auto attachExisting = [&]() -> bool {
+    auto pids = FindGovernedDiscordPids();
+    if (pids.empty()) return false;
+    AttachGovernedToJob(pids);
+    if (!startMinimized) FocusDiscordWindow(pids);
+    return true;
+  };
+
+  if (attachExisting()) return;
+
   std::wstring exe, dir;
   if (!FindLatestDiscordExe(exe, dir)) {
     if (startMinimized || !InstallOfficialDiscordIfMissing()) return;
     if (!FindLatestDiscordExe(exe, dir)) return;
+    if (attachExisting()) return;
   }
-  // Recien instalado, Discord trae su registro de version en app-x\installer.db y lo mueve a la carpeta
-  // principal en su primer arranque, el que el instalador hace con --squirrel-firstrun. DiscordX instala
-  // en silencio (-s) y ese arranque no ocurre: el registro principal queda vacio y el actualizador intenta
-  // instalar la version que ya esta en marcha ("InconsistentInstallerState: Attempt to install host that
-  // is currently running"). Mientras app-x\installer.db siga ahi, se abre como lo haria el instalador.
-  // Discord lee esa opcion solo como primer argumento.
   const bool firstRun = GetFileAttributesW((dir + L"\\installer.db").c_str()) != INVALID_FILE_ATTRIBUTES;
   const std::wstring governedData = GetGovernedDiscordDataDir();
   EnsureDir(governedData);
   EnsureUpdateFailOpen();
+  if (attachExisting()) return;
+
   std::wstring cmd = L"\"" + exe + L"\"" + (firstRun ? L" --squirrel-firstrun" : L"") + L" --multi-instance --enable-gpu-rasterization --enable-zero-copy "
     L"--disable-features=BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,DialMediaRouteProvider,HardwareMediaKeyHandling "
     L"--disable-background-networking --disable-component-update --disable-sync --disable-extensions";
@@ -1367,8 +1490,6 @@ static void LaunchOfficialDiscord(bool startMinimized = false) {
   PROCESS_INFORMATION pi = {};
   EnsureManagedJob();
   DWORD createFlags = CREATE_SUSPENDED | (startMinimized ? NORMAL_PRIORITY_CLASS : HIGH_PRIORITY_CLASS);
-  // El Discord de DiscordX usa sus propios datos. El Discord oficial sigue en
-  // %APPDATA%\discord y se puede abrir a la vez sin que DXA lo toque.
   const std::wstring oldDataDir = GetEnvVar(L"DISCORD_USER_DATA_DIR");
   SetEnvironmentVariableW(L"DISCORD_USER_DATA_DIR", governedData.c_str());
   const BOOL created = CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE,
@@ -1377,6 +1498,7 @@ static void LaunchOfficialDiscord(bool startMinimized = false) {
   SetEnvironmentVariableW(L"DISCORD_USER_DATA_DIR", oldDataDir.empty() ? nullptr : oldDataDir.c_str());
   if (created) {
     const bool inJob = g_managedJob && AssignProcessToJobObject(g_managedJob, pi.hProcess);
+    SaveGovernedPid(pi.hProcess, pi.dwProcessId);
     ResumeThread(pi.hThread);
     if (firstRun) LogRow("abrir", "primer arranque tras instalar: --squirrel-firstrun, como el instalador de Discord");
     if (!inJob) LogRow("abrir", "no se pudo aislar el proceso: DXA no gobernara esta instancia");
@@ -1389,9 +1511,6 @@ static void LaunchOfficialDiscord(bool startMinimized = false) {
   }
 }
 
-// ============================================================================
-// Deteccion de voz (UDP)
-// ============================================================================
 static bool DetectVoice(const std::vector<PSample> &samples) {
   std::unordered_set<DWORD> udpOwners;
   auto scanAf = [&](ULONG af) {
@@ -1445,9 +1564,6 @@ static bool SteadyCall(bool voice, double now) {
   return g_inCall;
 }
 
-// ============================================================================
-// DXA v21 Surgical Compression Engine (LRU x 3-Point Comp + 64KB ARC)
-// ============================================================================
 static void ReadMem(HANDLE h, double &wsMB, double &privMB) {
   PROCESS_MEMORY_COUNTERS_EX pmc = {};
   pmc.cb = sizeof(pmc);
@@ -1518,12 +1634,10 @@ static int64_t CompressPass(HANDLE h, ZpcState &st, uint8_t protect, int64_t &re
   refaulted = 0;
   if (!pNtUnlockVirtualMemory) return 0;
   if (!res && LoadResident(h, g_resident)) res = &g_resident;
-  // Enfriamiento sin reloj: cada pasada baja la proteccion un escalon y cada pagina o
-  // bloque que vuelve la sube (+2). Lo que Discord sigue usando queda protegido; lo que
-  // dejo de usar se libera en pocas pasadas. El ritmo de pasadas lo pone la deuda de
-  // DxaTick, asi que esto ya no puede entrar en bucle. Antes se enfriaba segun el
-  // waste de la pasada anterior: si lo recortado volvia, lo protegido en el arranque
-  // quedaba protegido para siempre (200+ MB durante 90 s).
+  // Cooldown without a clock: each pass lowers protection one step; every page
+  // or chunk that returns adds +2. Pages Discord still uses stay protected;
+  // unused ones are freed within a few passes. DxaTick sets the pass rhythm,
+  // so this cannot loop.
   {
     for (auto it = st.hot.begin(); it != st.hot.end();) {
       if (it->second <= 1) it = st.hot.erase(it);
@@ -1567,9 +1681,9 @@ static int64_t CompressPass(HANDLE h, ZpcState &st, uint8_t protect, int64_t &re
     }
     regions.push_back({ baseA, sz, mbi.Type, mbi.Protect });
   }
-  // Regiones en orden de direccion (el del mapa): sin presupuesto por pasada no hace falta
-  // priorizar por antiguedad/compresibilidad, y asi las paginas recortadas salen ya
-  // ordenadas (antes se reordenaba toda la lista en cada pasada).
+  // Regions in address order, matching the map. With no per-pass budget there
+  // is no need to rank by age or compressibility, and trimmed pages come out
+  // already sorted.
 
   const auto &old = st.trimmed;
   std::vector<uint8_t> oldVisited(old.size(), 0);
@@ -1578,9 +1692,9 @@ static int64_t CompressPass(HANDLE h, ZpcState &st, uint8_t protect, int64_t &re
   int64_t trimmed = 0;
   int64_t privResident = 0;
 
-  // Sin presupuesto por tick: se intenta liberar toda pagina fria de todas las
-  // regiones en la misma pasada. La proteccion adaptativa (hot) es el
-  // unico limite y se aprende de refallos reales, no de un cupo de MB.
+  // No per-tick budget: try to free every cold page in every region in one
+  // pass. Adaptive hot protection is the only limit; it is learned from real
+  // refaults, not from an MB quota.
   for (const auto &reg : regions) {
     uint8_t protEff = protect;
     size_t oi = (size_t)(std::lower_bound(old.begin(), old.end(), reg.baseA) - old.begin());
@@ -1620,7 +1734,7 @@ static int64_t CompressPass(HANDLE h, ZpcState &st, uint8_t protect, int64_t &re
         uintptr_t pa = i < n ? A[i] : 0;
         bool gap = (runStart >= 0 && i < n && i > 0 && A[i] != A[i - 1] + 4096);
         if (gap) {
-          // la racha se corta en un hueco de paginas no residentes: recortar lo acumulado
+          // The run ends at a gap of non-resident pages: trim what was accumulated.
           PVOID ba = (PVOID)A[runStart];
           SIZE_T sz = (SIZE_T)(i - runStart) * 4096;
           LONG status = pNtUnlockVirtualMemory(h, &ba, &sz, 1);
@@ -1646,7 +1760,7 @@ static int64_t CompressPass(HANDLE h, ZpcState &st, uint8_t protect, int64_t &re
           } else if (wasTrimmed) {
             keepTracked = true;
           }
-          // Valid, non-locked/non-large (bits 22..23 == 0); clean MEM_IMAGE/MEM_MAPPED go straight to Standby/Available RAM (0 MB MemComp, 0 MB disk)
+          // Valid, non-locked/non-large; clean MEM_IMAGE/MEM_MAPPED go straight to standby (no compressed or disk cost).
           bool nonShared = ((attr >> 15) & 1) == 0;
           if (valid && (nonShared || reg.type == MEM_IMAGE || reg.type == MEM_MAPPED)) {
             if (nonShared && reg.type == MEM_PRIVATE) privResident++;
@@ -1673,9 +1787,8 @@ static int64_t CompressPass(HANDLE h, ZpcState &st, uint8_t protect, int64_t &re
       }
     }
   }
-  // Conserva solo paginas recortadas que sigan en regiones comprometidas:
-  // las direcciones liberadas por Discord no pueden volver y no deben crecer
-  // el vector de seguimiento indefinidamente.
+  // Keep only trimmed pages still in committed regions: addresses Discord
+  // released cannot return and must not grow the tracking vector forever.
   const size_t sortedPart = g_nextBuf.size();
   size_t regScan = 0;
   for (size_t i = 0; i < old.size(); i++) {
@@ -1686,7 +1799,7 @@ static int64_t CompressPass(HANDLE h, ZpcState &st, uint8_t protect, int64_t &re
       g_nextBuf.push_back(pa);
     }
   }
-  // Dos tramos ya ordenados (lo recorrido por regiones y lo que quedo sin visitar): mezcla.
+  // Two already-sorted runs (visited regions and unvisited remainder): merge.
   std::inplace_merge(g_nextBuf.begin(), g_nextBuf.begin() + sortedPart, g_nextBuf.end());
   st.privResMB = privResident * 4.0 / 1024.0;
   if (track) st.trimmed = g_nextBuf;
@@ -1694,10 +1807,10 @@ static int64_t CompressPass(HANDLE h, ZpcState &st, uint8_t protect, int64_t &re
   return trimmed;
 }
 
-// Pasada directa: se vacia el proceso entero de una vez, sin listar sus paginas. Los procesos
-// de audio y video no pasan por aqui. Se cuenta lo que de verdad ha salido.
-// Una pagina al azar de las que Discord tiene ahora en RAM (la pasada las va a sacar). Justo
-// despues de una pasada solo quedan las que volvieron, asi que suele ser una lista corta.
+// Direct pass: empty the whole process at once without listing its pages.
+// Audio and video processes do not use this path. Count what actually left.
+// A random page Discord currently has in RAM (the pass will remove it). Right
+// after a pass only returned pages remain, so the list is usually short.
 static uint32_t g_probeRng = GetTickCount() | 1;
 static uintptr_t PickProbePage(HANDLE h) {
   if (g_wsRaw.size() < 65536) g_wsRaw.resize(65536);
@@ -1724,9 +1837,6 @@ static int64_t FastPass(HANDLE h, ZpcState &st) {
   return m0.WorkingSetSize > m1.WorkingSetSize ? (int64_t)((m0.WorkingSetSize - m1.WorkingSetSize) / 4096) : 0;
 }
 
-// ============================================================================
-// Tray UI, Shortcuts, Disk Opt & Lifecycle
-// ============================================================================
 static void UpdateTooltip(double wsMB) {
   wchar_t buf[128];
   const std::wstring version = GetAppVersion();
@@ -1932,6 +2042,9 @@ static void CloseDiscordCompletely() {
     HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
     if (h) { TerminateProcess(h, 0); CloseHandle(h); }
   }
+  ClearGovernedPid();
+  g_governedFallbackAt = -1.0;
+  g_governedFallbackPids.clear();
   g_roleCache.clear();
   g_zpc.clear();
 }
@@ -1954,19 +2067,16 @@ static void ShutdownAll(const std::string &why) {
   LogRow("salida", why);
 }
 
-// ============================================================================
-// Main DXA Tick
-// ============================================================================
-// Registro de diagnostico del ritmo (solo con la variable de entorno DXA_LOG_RITMO).
+// Rhythm diagnostic log (enabled only with DXA_LOG_RITMO).
 static bool LogRitmoOn() {
   static const bool on = GetEnvironmentVariableW(L"DXA_LOG_RITMO", nullptr, 0) > 0;
   return on;
 }
-// Compresibilidad real por tipo de proceso: en cada pasada se lee UNA pagina residente al
-// azar y se comprime con el mismo algoritmo que usa Windows (XPRESS). Media de muestras.
+// Real compressibility per process role: each pass reads one random resident
+// private page and compresses it with Windows' XPRESS codec; average samples.
 namespace CompProbe {
   static double n[8] = {}, mean[8] = {}, msN = 0.0, msMean = 0.0;
-  static double CostMs() { return msMean; }   // ms de CPU por pagina comprimida
+  static double CostMs() { return msMean; }   // CPU ms per compressed page
   static double ownN = 0.0, ownMs = 0.0;
   static void Own(const uint8_t *page) {
     typedef LONG (NTAPI *PFN_S)(USHORT, PULONG, PULONG);
@@ -1982,7 +2092,7 @@ namespace CompProbe {
     if (w.empty()) { if (sz(3, &a, &b) != 0) return; w.resize(std::max(a, b)); }
     uint8_t out[4096], back[4096];
     double c0 = 0.0;
-    for (int turn = 0; turn < 2; turn++) {   // la primera vuelta trae codigo y memoria de DXA; se mide la segunda
+    for (int turn = 0; turn < 2; turn++) {   // first turn warms DXA's code/memory; measure the second
       c0 = CpuMs();
       if (co(3, (PUCHAR)page, 4096, out, sizeof(out), 4096, &f, w.data()) < 0) return;
       de(3, back, sizeof(back), out, f, &g, w.data());
@@ -2029,13 +2139,13 @@ namespace CompProbe {
     if (n[role] > 0.0) return mean[role];
     double N = 0.0, m = 0.0;
     for (int i = 0; i < 8; i++) { N += n[i]; m += n[i] * mean[i]; }
-    return N > 0.0 ? m / N : 1.0;   // sin ninguna medida: no se supone ahorro
+    return N > 0.0 ? m / N : 1.0;   // no measurement yet: do not assume any saving
   }
 }
 
-// Fraccion de la ultima pasada que de verdad dejo de ocupar RAM: ni sigue dentro de Discord
-// ni esta en la lista modificada (sin comprimir todavia, o retenida por el controlador
-// grafico). Se comprueba en las paginas, no se supone.
+// Fraction of the last pass that really stopped occupying RAM: neither resident
+// in Discord nor on the modified list (not compressed yet, or pinned by the GPU
+// driver). Measured on the pages, not assumed.
 static double FreedFraction(HANDLE h, const std::vector<uintptr_t> &batch) {
   size_t n = std::min(batch.size(), g_wsExBuf.size());
   if (n == 0) return 0.0;
@@ -2052,10 +2162,10 @@ static double FreedFraction(HANDLE h, const std::vector<uintptr_t> &batch) {
   return (double)freed / n;
 }
 
-// CPU de DXA como parte de TODO el PC (es lo que muestra el Administrador de tareas), para
-// compararla con la parte de la memoria de Discord que sigue en uso.
-// DXA trabaja en un solo nucleo: el que menos trabajo acumulado tiene al arrancar. Se fija
-// solo este hilo, no el proceso, porque Discord se lanza desde aqui y heredaria el limite.
+// DXA CPU as part of the whole PC (what Task Manager shows), compared with the
+// part of Discord's memory still in use. DXA runs on the core with the least
+// accumulated work at startup; pin only this thread, not the process, because
+// Discord is launched from here and would inherit the limit.
 static int g_dxaCore = -1;
 static void PinDxaToOneCore() {
   struct PerfInfo { LARGE_INTEGER idle, kernel, user, r1[2]; ULONG r2; };
@@ -2071,15 +2181,15 @@ static void PinDxaToOneCore() {
   if (g_dxaCore >= 0 && !SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << g_dxaCore)) g_dxaCore = -1;
 }
 
-// Lo que cuesta, en ms de un nucleo, la proxima pasada de un proceso: la CPU de DXA mas, por cada
-// pagina que Discord ha recuperado desde la ultima, recuperarla y volver a comprimirla.
-// Se cuenta lo que ha vuelto de verdad (fallos de pagina), no lo que se saco: memoria que
-// Discord ya no usa no frena a DXA. Los costes por pagina se miden en este PC.
-// busy = nucleos que Discord entero ha usado desde la ultima pasada de este proceso. Comprimir y recuperar le quita
-// CPU a Discord en la medida en que Discord la esta usando: con scroll cuenta entero, quieto casi nada.
+// CPU cost of the next pass, in ms of one core: DXA CPU plus, for every page
+// Discord recovered since the last pass, recovering and recompressing it.
+// Count actual refaults, not pages trimmed: memory Discord no longer uses must
+// not slow DXA. Per-page costs are measured on this PC. busy = cores used by all
+// of Discord since this process's last pass; compression/refault steals CPU from
+// Discord only while Discord is using it.
 static double PassNeedMs(const ZpcState &z, DWORD faultsNow, double busy = 0.0) {
   double back = std::min((double)(DWORD)(faultsNow - z.faultsAtPass), (double)std::max<int64_t>(0, z.lastGot));
-  return z.needCpuMs + back * (FaultProbe::RefaultMs() + busy * CompProbe::ownMs);   // lo que vuelve, al coste medido en las paginas de Discord
+  return z.needCpuMs + back * (FaultProbe::RefaultMs() + busy * CompProbe::ownMs);   // returned pages at the measured Discord-page cost
 }
 
 static double Busy(const ZpcState &z, double cpuAllSec, double now) {
@@ -2091,19 +2201,19 @@ static double CpuSecOf(HANDLE h) {
   return (((ULONGLONG)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((ULONGLONG)u.dwHighDateTime << 32 | u.dwLowDateTime)) / 1e7;
 }
 
-// Entre pasadas DXA solo mira cuanto ocupa cada proceso (microsegundos). Ventana, llamada y
-// juego se comprueban cuando toca una pasada, no en cada mirada.
+// Between passes DXA only checks each process's working set (microseconds).
+// Window, call and game state are checked only when a pass is due.
 struct Look { DWORD pid = 0; HANDLE h = nullptr; double ws = 0.0; DWORD faults = 0; bool media = false; };
 static std::vector<Look> g_look;
 static bool g_lookMedia = false;
 static double g_lookMem = 1.0, g_lookMs = 0.0, g_lookN = 0.0;
-// ms gastados por DXA que aun no ha pagado ninguna pasada (miradas y trabajo entre pasadas).
+// DXA CPU ms not yet paid by any pass (looks and work between passes).
 static double g_unpaidMs = 0.0;
 
-// Siguiente despertar, el primero de:
-//  - pasada: cuando lo perdido por algun proceso alcance el coste de su pasada;
-//  - mirada: Discord puede crecer sin avisar. Si crece al ritmo gv medido en este PC, lo que
-//    se pierde sin mirar es gv * t^2 / 2; se mira cuando eso iguala lo que cuesta mirar.
+// Next wake, whichever comes first:
+//  - pass: when any process's loss reaches the cost of its pass;
+//  - look: Discord can grow unannounced. At the measured growth rate gv, the
+//    unobserved loss is gv * t^2 / 2; look when that equals the look cost.
 static double NextWait(double now, double lookMs) {
   static double growSum = 0.0, growMs = 0.0, growLast = 0.0, prevWs = -1.0, prevAt = 0.0;
   double totWs = 0.0;
@@ -2120,7 +2230,7 @@ static double NextWait(double now, double lookMs) {
     const ZpcState &z = it->second;
     wsEnd += z.lossAt >= 0.0 ? z.lossWs : k.ws;
     if ((k.media && g_lookMedia) || z.lossAt < 0.0 || z.passAt < 0.0 || z.Quiet(k.faults)) continue;
-    // ws*t + g*t^2/2 = lo que falta por perder
+    // ws*t + g*t^2/2 = remaining loss
     double R = std::max(0.0, PassNeedMs(z, std::max(k.faults, z.faultsAtPass)) - z.loss) * g_lookMem;
     double w = std::max(z.lossWs, 4.0 / 1024.0);
     double t = 2.0 * R / (w + std::sqrt(w * w + 2.0 * gvMB * R));
@@ -2132,8 +2242,9 @@ static double NextWait(double now, double lookMs) {
   if (gv > 0.0) {
     idleTicks = 0;
     double look = std::sqrt(2.0 * lookMs / gv);
-    // Mirar cada t cuesta lookMs/t y deja sin ver gv*t/2: el minimo de la suma es este. No se
-    // duerme hasta la pasada prevista: si Discord crece de golpe mientras tanto, hay que verlo.
+    // Looking every t costs lookMs/t and leaves gv*t/2 unseen; this is the
+    // minimum of the sum. Do not sleep until the predicted pass: sudden growth
+    // must still be seen.
     waitAll = -1.0;
     double nowS = NowSec();
     for (const auto &k : g_look) {
@@ -2154,19 +2265,20 @@ static double CpuAllSec() {
   return t;
 }
 
-// true = nada que hacer todavia, ya esta programada la siguiente mirada.
+// true = nothing to do yet; the next look is scheduled.
 static bool LightLook() {
-  if (g_look.empty() || g_discordPidSet.empty() || !g_dxaEnabled) return false;   // sin Discord: mirada completa, que ve si vuelve o si hay que cerrar
+  if (g_look.empty() || g_discordPidSet.empty() || !g_dxaEnabled) return false;   // no Discord: full look to see if it returns or the app should close
   double now = NowSec(), c0 = CpuMs();
   if (g_managedJob) {
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION ji = {};
-    if (QueryInformationJobObject(g_managedJob, JobObjectBasicAccountingInformation, &ji, sizeof(ji), nullptr) && ji.ActiveProcesses != g_discordPidSet.size() + g_jobOther) return false;
+    if (QueryInformationJobObject(g_managedJob, JobObjectBasicAccountingInformation, &ji, sizeof(ji), nullptr) &&
+        ji.ActiveProcesses > 0 && ji.ActiveProcesses != g_discordPidSet.size() + g_jobOther) return false;
   }
   bool due = false;
   for (auto &k : g_look) {
     auto it = g_zpc.find(k.pid);
     if (it != g_zpc.end() && it->second.lossAt >= 0.0 && it->second.passAt >= 0.0 &&
-        (now - it->second.lossAt) * 1000.0 < it->second.LookEveryMs(g_lookMs, g_lookMem)) continue;   // el coste es despertar, no mirar uno mas
+        (now - it->second.lossAt) * 1000.0 < it->second.LookEveryMs(g_lookMs, g_lookMem)) continue;   // the cost is waking up, not one more sample
     PROCESS_MEMORY_COUNTERS pm = {}; pm.cb = sizeof(pm);
     if (!k.h || it == g_zpc.end() || WaitForSingleObject(k.h, 0) == WAIT_OBJECT_0 || !GetProcessMemoryInfo(k.h, &pm, sizeof(pm))) return false;
     k.ws = pm.WorkingSetSize / 1048576.0; k.faults = pm.PageFaultCount;
@@ -2184,7 +2296,7 @@ static bool LightLook() {
   return true;
 }
 
-// Si Discord se cierra, DXA se entera al momento aunque su proxima mirada este lejos.
+// If Discord exits, DXA finds out immediately even if the next look is far away.
 static void CALLBACK OnDiscordExit(PVOID, BOOLEAN) { PostMessageW(g_hwnd, WM_TIMER, TIMER_DXA, 0); }
 static void WatchExit(const std::vector<DWORD> &pids) {
   static DWORD pid = 0;
@@ -2205,13 +2317,14 @@ static void DxaTick() {
   g_discordPidSet.insert(pids.begin(), pids.end());
 
   if (pids.empty()) {
+    ClearGovernedPid();
     if (g_keepAwake) { SetThreadExecutionState(ES_CONTINUOUS); g_keepAwake = false; }
     g_currentState = "SLEEP";
     g_discordLoaded = false; g_bootFgTick = 0;
     g_lastWsMB = 0; g_lastPrivMB = 0; g_lastPrivResMB = 0;
     UpdateTooltip(0);
-    // Discord acaba de cerrarse: deja otra vez el "fail open" puesto (Discord lo vuelve a 0 mientras
-    // esta abierto), para que el proximo arranque, aunque no lo abra DiscordX, no se quede atascado.
+    // Discord just closed: restore fail-open (Discord resets it to 0 while
+    // running) so the next start is not stuck even if DiscordX does not open it.
     if (g_discordSeenRunning && !g_failOpenAfterExit) g_failOpenAfterExit = EnsureUpdateFailOpen();
     if (g_singleAppCoupled && g_discordSeenRunning && !IsUpdaterRunning()) {
       if (g_discordGoneSince < 0) g_discordGoneSince = now;
@@ -2231,7 +2344,6 @@ static void DxaTick() {
   g_failOpenAfterExit = false;
   WatchExit(pids);
 
-  // Sample processes
   std::vector<PSample> samples;
   samples.reserve(pids.size());
   double totWs = 0, totPriv = 0;
@@ -2276,9 +2388,9 @@ static void DxaTick() {
     samples.push_back(ps);
   }
   g_lastWsMB = totWs; g_lastPrivMB = totPriv;
-  // Memoria de Discord para medir ganancias: la comprometida (no se encoge cuando DXA
-  // recorta). Medida sobre la residente, liberar 1 MB de 10 MB contaba como el 10 %
-  // y DXA seguia pasando sin parar sobre un Discord ya vaciado.
+  // Discord memory used to measure gains: committed memory, which does not shrink
+  // when DXA trims. Measuring against resident made freeing 1 of 10 MB look like
+  // 10% and kept DXA passing over an already empty Discord.
   const double totMem = std::max({ totPriv, totWs, 1.0 / 256.0 });
 
   if ((now - g_lastLogSampleAt) >= 60.0) { g_lastLogSampleAt = now; LogRow("muestra", ""); }
@@ -2288,12 +2400,12 @@ static void DxaTick() {
     SetTimer(g_hwnd, TIMER_DXA, 4000, nullptr);
     return;
   }
-  // Mientras Discord carga, DXA no le quita memoria ni le cambia la prioridad: lo que le quitara lo
-  // volveria a leer enseguida, y bajarle la prioridad o ponerlo en ahorro alarga la carga.
+  // While Discord loads, DXA does not trim it or change its priority: trimmed
+  // pages would be read back immediately, and lowering priority stretches the load.
   if (!g_discordLoaded) {
     g_discordLoaded = DiscordLoaded(g_discordPidSet);
-    // Sin sesion iniciada el titulo se queda en "Discord". Entonces cuenta como cargado cuando el
-    // usuario ya lo usa: hay actividad suya con Discord delante despues de que saliera su ventana.
+    // Without a session the title stays "Discord". Treat it as loaded once the
+    // user is active with Discord in front after the window appeared.
     if (!g_discordLoaded && DiscordForeground()) {
       if (g_bootFgTick == 0) g_bootFgTick = GetTickCount() | 1;
       LASTINPUTINFO li = { sizeof(li), 0 };
@@ -2325,8 +2437,8 @@ static void DxaTick() {
     g_currentState = newState;
   }
 
-  // Actividad detectada por flanco de entrada (sin ventana fija de 3 s):
-  // cada vez que Windows registra una entrada nueva, esta pasada cuenta como activa.
+  // Activity by input edge (no fixed 3 s window): every new Windows input makes
+  // this pass count as active.
   LASTINPUTINFO li = {};
   li.cbSize = sizeof(li);
   bool inputEdge = false;
@@ -2351,8 +2463,8 @@ static void DxaTick() {
   }
   g_lastPrivResMB = privResTot;
 
-  // La proteccion de paginas la elige DxaLearn por proceso (rol + estado), aprendida en
-  // este PC. El drenaje sigue siendo completo hasta agotar paginas frias.
+  // DxaLearn chooses the page-protection level per process (role + state) on this
+  // PC. The drain remains complete until cold pages run out.
   FaultProbe::Measure();
   double passSum = 0.0, cpuAll = 0.0;
   for (const auto &s : samples) cpuAll += s.cpuSec;
@@ -2364,7 +2476,6 @@ static void DxaTick() {
     HANDLE h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA | PROCESS_SET_INFORMATION | PROCESS_VM_READ | PROCESS_VM_OPERATION, FALSE, s.pid);
     if (!h) continue;
 
-    // CPU & Memory priority policy per role
     bool voiceCrit = (s.role == ProcRole::Main || s.role == ProcRole::Audio || s.role == ProcRole::VideoCapture || s.role == ProcRole::Network);
     bool deferrable = (s.role == ProcRole::Renderer || s.role == ProcRole::Gpu || s.role == ProcRole::Other);
     if (s.role == ProcRole::Crashpad) {
@@ -2386,9 +2497,9 @@ static void DxaTick() {
     double ws = s.wsMB, priv = s.privMB;
 
     if ((voice || inCall) && mediaProc) {
-      // En llamada (o al detectar voz) audio/video recuperan sus paginas: es la
-      // unica excepcion deliberada para no cortar voz ni video. El resto se
-      // sigue drenando sin esperas.
+      // During a call (or when voice is detected) audio/video pages are brought
+      // back; this is the only deliberate exception to avoid cutting voice/video.
+      // Everything else keeps draining without waits.
       if (!st.trimmed.empty()) {
         PageInPages(h, st.trimmed);
         st.trimmed.clear();
@@ -2421,11 +2532,11 @@ static void DxaTick() {
       g_costWall += (t1 - t0) * 1000.0; g_costCpu += passMs;
       double cost = passMs + preMs + g_unpaidMs;
       g_unpaidMs = 0.0; passSum += passMs;
-      // Evaluar la pasada anterior: lo que recorto y COMPROBADO que ya no ocupa RAM,
-      // al coste de refallo del sitio donde estaban las paginas.
+      // Evaluate the previous pass: what was trimmed and confirmed no longer in
+      // RAM, at the refault cost of the region where the pages were.
       if (st.armPending >= 0) {
         double netMB = (double)st.gotPending * freed * 4.0 / 1024.0 * (1.0 - CompProbe::Ratio(st.ctxRole));
-        double cpuMs = st.costPending + (double)ref * FaultProbe::RefaultMs();   // costPending: DXA + compresion
+        double cpuMs = st.costPending + (double)ref * FaultProbe::RefaultMs();   // costPending: DXA + compression
         if (cpuMs > 0.0) DxaLearn::Update(st.ctxRole, st.ctxState, st.armPending, netMB / cpuMs);
       }
       CompProbe::Sample(h, roleIdx, st.regsCache, g_resident);
@@ -2450,7 +2561,6 @@ static void DxaTick() {
     CloseHandle(h);
   }
 
-  // Cleanup dead PIDs
   for (auto it = g_zpc.begin(); it != g_zpc.end();) {
     if (!g_discordPidSet.count(it->first)) {
       g_roleCache.erase(it->first);
@@ -2474,16 +2584,9 @@ static void DxaTick() {
   }
   if (privResAfter > 0.0) g_lastPrivResMB = privResAfter;
 
-  // El ritmo lo decide cada proceso (needCpuMs de su propia CPU). Antes: 1 ms fijo con
-  // cualquier progreso -> DXA y Discord se quitaban y devolvian las mismas paginas sin
-  // parar (~108 % de un nucleo, 12-59k fallos/s).
-  // Proximo muestreo: cuando el primer proceso vaya a cumplir su espera, prediciendo con
-  // lo que se midio en este muestreo (sin sondeo periodico):
-  //   transcurrido(t) = e + t * max(1, nucleos que usa el proceso)
-  //   espera(t)       = need * (1 - g - gv * t)   (g = crecimiento ya visto, gv = su ritmo)
-  //   t = (need * (1 - g) - e) / (max(1, nucleos) + need * gv)
-  // Antes se muestreaba cada ~2 ms por si crecia: la mitad de la CPU de DXA (~100 ms/s)
-  // se iba en muestreos sin ninguna pasada.
+  // Each process sets its own pace from its CPU budget. Schedule the next sample
+  // when the first process reaches its wait, using measured growth instead of a
+  // fixed poll; a 2 ms poll wasted about half of DXA's CPU on empty samples.
   g_lookMedia = voice || inCall;
   g_lookMem = totMem;
   std::vector<Look> looks;
@@ -2497,8 +2600,8 @@ static void DxaTick() {
   g_look.swap(looks);
   double waitAll = NextWait(now, g_lookMs > 0.0 ? g_lookMs : preMs);
   double tickEnd = NowSec(), cpuEnd = CpuMs();
-  // DXA se aplica la misma cuenta que a Discord: lo que ocupa * tiempo, contra lo que
-  // costo de verdad su ultimo vaciado (vaciar + recargar sus paginas despues).
+  // DXA applies the same accounting to itself: footprint * time versus the
+  // measured cost of its last trim (trim plus paging its own pages back in).
   static double selfLoss = 0.0, selfAt = -1.0, selfWs = 0.0, selfNeed = 0.0, selfTrimMs = 0.0;
   static DWORD selfFaults = 0;
   PROCESS_MEMORY_COUNTERS me = {}; me.cb = sizeof(me);
@@ -2536,9 +2639,9 @@ static void DxaTick() {
   SetTimer(g_hwnd, TIMER_DXA, (UINT)std::max(1.0, waitMs), nullptr);
 }
 
-// Despertar por evento: Discord cambia de estado de ventana -> pasada inmediata y se
-// olvida la espera acumulada. Solo eventos de sistema (no de objeto), para no activar
-// la accesibilidad de Chromium.
+// Event wake: a Discord window state change triggers an immediate pass and
+// clears the accumulated wait. System events only (not object events), so
+// Chromium accessibility is not enabled.
 static void CALLBACK DiscordWinEvent(HWINEVENTHOOK, DWORD ev, HWND hwnd, LONG idObj, LONG, DWORD, DWORD) {
   if (idObj != OBJID_WINDOW || !hwnd || !g_dxaEnabled) return;
   static bool fgWasDiscord = false;
@@ -2660,7 +2763,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-// DiscordX ya encendido: que abra Discord esa instancia, para que DXA lo gobierne.
+// DiscordX is already running: ask that instance to open Discord so DXA governs it.
 static bool AskRunningInstanceToOpen() {
   for (int i = 0; i < 60; i++) {
     if (HWND w = FindWindowW(L"DiscordXNativeClass", nullptr)) {
@@ -2669,7 +2772,7 @@ static bool AskRunningInstanceToOpen() {
       AllowSetForegroundWindow(pid);
       return PostMessageW(w, WM_COMMAND, IDM_OPEN, 0) != FALSE;
     }
-    Sleep(50);   // aun esta arrancando
+    Sleep(50);   // still starting
   }
   return false;
 }
@@ -2728,8 +2831,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmd, int) {
     return 0;
   }
 
-  // Nombre estable de instancia unica; se cambia con la generacion del motor (v21),
-  // no con cada parche.
+  // Stable single-instance name; change it with the engine generation (v21), not
+  // with every patch.
   g_mutex = CreateMutexW(nullptr, TRUE, L"Local\\DiscordX-Launcher-v21");
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
     if (!startHidden && !AskRunningInstanceToOpen()) LaunchOfficialDiscord(false);
@@ -2738,11 +2841,16 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmd, int) {
     return 0;
   }
 
-  // Arranque Fast-Boot en el ms 0 (antes de cargar modelos, bandeja o logs!)
+  // Attach a Discord instance left open by a previous DiscordX run before
+  // deciding whether a new instance is needed.
+  EnsureManagedJob();
+  AttachGovernedToJob(FindGovernedDiscordPids());
+
+  // Fast boot at t=0, before loading models, tray or logs.
   if (!startHidden) {
     LaunchOfficialDiscord(false);
     std::wstring exe, dir;
-    if (!FindLatestDiscordExe(exe, dir) && !AnyDiscordExeRunning()) {   // sin Discord no hay nada que hacer
+    if (!FindLatestDiscordExe(exe, dir) && !AnyDiscordExeRunning()) {   // no Discord: nothing to do
       if (g_mutex) CloseHandle(g_mutex);
       CoUninitialize();
       return 1;
