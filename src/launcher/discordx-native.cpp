@@ -807,6 +807,7 @@ struct EnumCtx {
   const std::unordered_set<DWORD> *pids;
   HWND found = nullptr;
   bool shown = false;
+  bool includeHidden = false;
 };
 
 static BOOL CALLBACK EnumDiscordWin(HWND h, LPARAM lp) {
@@ -814,21 +815,27 @@ static BOOL CALLBACK EnumDiscordWin(HWND h, LPARAM lp) {
   DWORD pid = 0;
   GetWindowThreadProcessId(h, &pid);
   if (c->pids->find(pid) == c->pids->end()) return TRUE;
-  if (!IsWindowVisible(h) || GetWindow(h, GW_OWNER) != nullptr) return TRUE;
+  const bool visible = IsWindowVisible(h) != FALSE;
+  if (!visible && !c->includeHidden) return TRUE;
+  if (GetWindow(h, GW_OWNER) != nullptr) return TRUE;
   wchar_t cls[64] = {};
   if (GetClassNameW(h, cls, 64) <= 0) return TRUE;
   if (wcsncmp(cls, L"Chrome_WidgetWin_", 17) != 0) return TRUE;
+  if (c->includeHidden) {
+    wchar_t title[256] = {};
+    if (GetWindowTextW(h, title, 256) <= 0) return TRUE;
+  }
   RECT rc = {};
   if (!GetWindowRect(h, &rc)) return TRUE;
   bool iconic = IsIconic(h) != FALSE;
   if (!iconic && ((rc.right - rc.left) < 200 || (rc.bottom - rc.top) < 150)) return TRUE;
   if (!c->found) c->found = h;
-  if (!iconic) { c->found = h; c->shown = true; return FALSE; }
+  if (!iconic && visible) { c->found = h; c->shown = true; return FALSE; }
   return TRUE;
 }
 
-static HWND FindDiscordWindow(const std::unordered_set<DWORD> &pids, bool &shownNotMin) {
-  EnumCtx ctx{ &pids, nullptr, false };
+static HWND FindDiscordWindow(const std::unordered_set<DWORD> &pids, bool &shownNotMin, bool includeHidden = false) {
+  EnumCtx ctx{ &pids, nullptr, false, includeHidden };
   EnumWindows(EnumDiscordWin, reinterpret_cast<LPARAM>(&ctx));
   shownNotMin = ctx.shown;
   return ctx.found;
@@ -838,7 +845,8 @@ static bool FocusDiscordWindow(const std::vector<DWORD> &pids) {
   if (pids.empty()) return false;
   std::unordered_set<DWORD> pset(pids.begin(), pids.end());
   bool shown = false;
-  HWND h = FindDiscordWindow(pset, shown);
+  // Discord can be hidden in the tray; include hidden windows when focusing.
+  HWND h = FindDiscordWindow(pset, shown, true);
   if (!h) return false;
   ShowWindow(h, SW_RESTORE);
   SetForegroundWindow(h);
