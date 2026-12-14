@@ -912,6 +912,17 @@ static std::wstring ProcessCommandLine(DWORD pid) {
   return out;
 }
 
+static DWORD ProcessParentPid(DWORD pid) {
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!h) return 0;
+  PROCESS_BASIC_INFORMATION pbi = {};
+  ULONG len = 0;
+  const LONG st = NtQueryInformationProcess(h, ProcessBasicInformation, &pbi, sizeof(pbi), &len);
+  const DWORD parent = st == 0 ? (DWORD)(ULONG_PTR)pbi.InheritedFromUniqueProcessId : 0;
+  CloseHandle(h);
+  return parent;
+}
+
 static ProcRole ClassifyProcessRole(DWORD pid) {
   auto it = g_roleCache.find(pid);
   if (it != g_roleCache.end()) return it->second;
@@ -937,13 +948,14 @@ static ProcRole ClassifyProcessRole(DWORD pid) {
 static std::vector<DWORD> FindGovernedDiscordPids() {
   std::vector<DWORD> all;
   if (!PidsByName(L"Discord.exe", all)) return {};
-  std::unordered_set<DWORD> governed;
-  for (DWORD pid : GetJobDiscordPids()) governed.insert(pid);
+  std::unordered_set<DWORD> allSet(all.begin(), all.end());
+  std::unordered_set<DWORD> seeds;
+  for (DWORD pid : GetJobDiscordPids()) seeds.insert(pid);
 
   DWORD savedPid = 0;
   ULONGLONG savedCreated = 0;
   if (LoadGovernedPid(savedPid, savedCreated)) {
-    if (ValidGovernedPid(savedPid, savedCreated)) governed.insert(savedPid);
+    if (ValidGovernedPid(savedPid, savedCreated)) seeds.insert(savedPid);
     else ClearGovernedPid();
   }
 
@@ -952,7 +964,31 @@ static std::vector<DWORD> FindGovernedDiscordPids() {
   for (DWORD pid : all) {
     std::wstring cmd = ProcessCommandLine(pid);
     std::transform(cmd.begin(), cmd.end(), cmd.begin(), ::towlower);
-    if (cmd.find(marker) != std::wstring::npos) governed.insert(pid);
+    if (cmd.find(marker) != std::wstring::npos) seeds.insert(pid);
+  }
+  if (seeds.empty()) return {};
+
+  std::unordered_map<DWORD, DWORD> parent;
+  for (DWORD pid : all) parent[pid] = ProcessParentPid(pid);
+
+  std::unordered_set<DWORD> governed;
+  for (DWORD seed : seeds) {
+    DWORD pid = seed;
+    for (int depth = 0; depth < 64 && pid; depth++) {
+      if (allSet.count(pid)) governed.insert(pid);
+      auto it = parent.find(pid);
+      if (it == parent.end()) break;
+      pid = it->second;
+    }
+  }
+  for (DWORD pid : all) {
+    DWORD p = pid;
+    for (int depth = 0; depth < 64 && p; depth++) {
+      if (governed.count(p)) { governed.insert(pid); break; }
+      auto it = parent.find(p);
+      if (it == parent.end()) break;
+      p = it->second;
+    }
   }
   return std::vector<DWORD>(governed.begin(), governed.end());
 }
