@@ -17,11 +17,11 @@ DiscordX.exe
 
 ## Installation
 
-- The first time, `DiscordX.exe` offers to install itself; it can also be forced with `--instalar`.
+- The first time, `DiscordX.exe` offers to install itself; it can also be forced with `--instalar` (install).
 - It is copied to `%LOCALAPPDATA%\Programs\DiscordX\DiscordX.exe`.
 - It creates Desktop and Start Menu shortcuts and an uninstall entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\DiscordX`.
 - If Discord is missing, it downloads the official installer from `discord.com`, checks its signature and runs it.
-- `--desinstalar` removes shortcuts and the registry entry. `--portable` skips installation. `--silent` skips messages.
+- `--desinstalar` (uninstall) removes shortcuts and the registry entry. `--portable` skips installation. `--silent` skips messages.
 
 ## Two instances
 
