@@ -41,12 +41,13 @@ La primera vez tendrás que iniciar sesión en la instancia de Discord de Discor
 | En reposo | Sin DiscordX | Con DiscordX |
 | --- | ---: | ---: |
 | RAM real | 833 MB | **371 MB** |
-| PageFile | 4 MB | 16 MB |
+| PageFile que se libera al cerrar | 4 MB | 16 MB |
 | Memoria comprimida por Windows (de Discord) | 239 MB | 336 MB |
 | CPU | **0.4%** | 2.6% |
 | Energía del procesador | **4.4 W** | 5.1 W |
 | GPU | casi 0% | casi 0% |
 | VRAM | 262 MB | 261 MB |
+| Primera respuesta tras 40 s quieto | **24 ms** | 44 ms |
 
 - **Gana RAM a cambio de CPU.** No es gratis: en un portátil puede gastar algo más de batería.
 - **No cambia la fluidez** al hacer scroll: 54 FPS y un 3% de GPU, con y sin DiscordX.

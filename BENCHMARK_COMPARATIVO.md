@@ -9,7 +9,7 @@
 > **Strict criteria for this report:** it only includes results **measured today** on this same PC and with the **same logged-in account**, using the single native C++17 binary (`DiscordX.exe`, 0 ms CLR, isolated by a **Win32 Job Object** so it does not interfere with a separately installed official Discord). **Discord Phoenix (Demo)** has been available since **December 10** in **early access** (Nitro accounts, no Nitro Basic, and a small percentage of non-Nitro accounts; it is rolling out gradually), but **it has not been measured on this PC**: there are only scattered figures for Discord on Windows (~290 MB with 2 accounts in a November build; ~200 MB in a call with 6 people streaming). The only independent test with a published method we found is on Android (Notebookcheck, Xiaomi 17: 479 vs. 663 MB average, -28%). The rest appears as `Not published`.
 
 > [!NOTE]
-> **How to read RAM.** "Task Manager RAM" is `WorkingSetPrivate`, what the *Processes* tab shows; it does not include what Windows keeps compressed in `Memory Compression`. CPU is % of one core. **DXA v21** frees each Discord process when keeping that memory occupied costs more than freeing it, with both costs measured on this PC: zero fixed CPU/MB thresholds and zero timers. It keeps region selection (**LRU × 3-point compressibility**, **64 KB ARC/2Q**) in audio and video processes and 4-thread parallel NVMe pre-reading at `t = 0 ms`. The native neural network **MLP `10 → 16 → 4` (`ZpcCtrl`)** was removed in 21.0.2; DXA v21 decides with measured costs. Scrolling in section 1 is smooth (one wheel turn every 2 s): with 90 s of continuous scrolling, v21 averaged **283 MB** today. Counting compressed memory, Discord at rest uses **368 MB with DXA and 903 MB without it** (see `docs/MEDICIONES.md`).
+> **How to read RAM.** "Task Manager RAM" is `WorkingSetPrivate`, what the *Processes* tab shows; it does not include what Windows keeps compressed in `Memory Compression`. CPU is % of one core. **DXA v21** frees each Discord process when keeping that memory occupied costs more than freeing it, with both costs measured on this PC: zero fixed CPU/MB thresholds and zero timers. It keeps region selection (**LRU × 3-point compressibility**, **64 KB ARC/2Q**) in audio and video processes and 4-thread parallel NVMe pre-reading at `t = 0 ms`. The native neural network **MLP `10 → 16 → 4` (`ZpcCtrl`)** was removed in 21.0.2; DXA v21 decides with measured costs. Scrolling in section 1 is smooth (one wheel turn every 2 s). In a separate 90 s scrolling test, v21 averaged **283 MB** today. In an earlier run, counting compressed memory, Discord at rest used **368 MB with DXA and 903 MB without it** (see `docs/MEDICIONES.md`).
 
 ---
 
@@ -41,6 +41,8 @@ Source: `scripts/bench-official-vs-discordx.ps1` → `scripts/bench-v21-md-2026-
 | | CPU / Page faults/s | 2.0% / 678 f/s | 3.0% / 8,458 f/s | Not published | +1 pts CPU · 12.5× faults · `0.1 MB` to disk |
 | **`DiscordX.exe` overhead** | Own RAM (`WorkingSetPrivate`) | — | **0.4 – 0.5 MB** *(own CPU: 2–3%)* | — | Single native C++17 binary (0 ms CLR) |
 | **Isolation and compatibility** | Status | Available today | **Available today (Job Object)** | Early access since Dec 10 (Nitro) | Does not touch a separately open official Discord; Krisp/Overlay/Go Live unchanged |
+
+> Section 1 is a separate run from the at-rest table in [docs/MEDICIONES.md](docs/MEDICIONES.md); use each table within its own test.
 
 ### Discord compressed memory (not the whole PC)
 

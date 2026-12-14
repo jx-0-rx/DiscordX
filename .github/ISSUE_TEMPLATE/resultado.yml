@@ -6,7 +6,7 @@ body:
     id: pc
     attributes:
       label: DiscordX version and your PC
-      placeholder: 21.0.5, Windows 11, Ryzen 5 5600, 16 GB RAM
+      placeholder: 21.0.5, Windows 11, Ryzen 5 5600, 8 GB RAM
     validations:
       required: true
   - type: textarea
