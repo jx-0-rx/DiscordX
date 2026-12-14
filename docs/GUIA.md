@@ -4,7 +4,7 @@
 
 ## Using it
 
-Open `DiscordX.exe`. The first time it offers to install itself: it copies DiscordX to `%LOCALAPPDATA%\Programs\DiscordX`, creates shortcuts and installs Discord if missing. You can also run `DiscordX.exe --instalar`.
+Open `DiscordX.exe`. The first time it offers to install itself: it copies DiscordX to `%LOCALAPPDATA%\Programs\DiscordX`, creates shortcuts and installs Discord if missing. You can also run `DiscordX.exe --instalar` (install).
 
 DiscordX opens its own Discord instance with separate data in `%APPDATA%\DiscordX\DiscordData`. You can open the official Discord from its own shortcut at the same time: they are two different apps and DXA only acts on DiscordX's. The first time you will need to sign in to DiscordX's instance.
 
@@ -38,7 +38,7 @@ Spanish and English. It detects the Windows language; change it in the tray (**I
 It compares how much it costs to free Discord's memory and how much it costs to leave it occupied, and frees it when it pays off. Windows keeps the part still needed compressed. The code is in [`discordx-native.cpp`](../src/launcher/discordx-native.cpp).
 
 **How do I remove it?**
-Use `DiscordX.exe --desinstalar` or Windows "Installed apps". That removes shortcuts and the registry entry. If you also want to delete data and logs, remove `%APPDATA%\DiscordX`.
+Use `DiscordX.exe --desinstalar` (uninstall) or Windows "Installed apps". That removes shortcuts and the registry entry. If you also want to delete data and logs, remove `%APPDATA%\DiscordX`.
 
 ## Build it
 

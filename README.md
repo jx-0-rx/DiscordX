@@ -25,7 +25,7 @@ A small Windows app that opens your usual Discord and frees the memory it is not
 2. Run it and accept installing DiscordX. It is copied to `%LOCALAPPDATA%\Programs\DiscordX` and creates shortcuts.
 3. If you do not have Discord, it downloads it from `discord.com` and installs it.
 
-You can also use `DiscordX.exe --instalar`, `--portable` or `--desinstalar`. The language is detected from Windows; change it in the tray (**Idioma / Language**) or with `--lang=es` / `--lang=en`.
+You can also use `DiscordX.exe --instalar` (install), `--portable` or `--desinstalar` (uninstall). The language is detected from Windows; change it in the tray (**Idioma / Language**) or with `--lang=es` / `--lang=en`.
 
 The first time you will need to sign in to DiscordX's Discord instance. It is independent from the official Discord: you can have both open and DXA only acts on DiscordX's instance.
 
