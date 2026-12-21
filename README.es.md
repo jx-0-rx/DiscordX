@@ -27,6 +27,8 @@ Un programa pequeño para Windows que abre tu Discord de siempre y libera la mem
 
 También puedes usar `DiscordX.exe --instalar`, `--portable` o `--desinstalar`. El idioma se detecta de Windows; cámbialo en la bandeja (**Idioma / Language**) o con `--lang=es` / `--lang=en`.
 
+DiscordX comprueba si hay actualizaciones en GitHub una vez al día. Cuando hay una, la bandeja muestra **Instalar actualización** y también puedes ejecutar `DiscordX.exe --actualizar` (o `--comprobar-actualizacion` para solo comprobar). Las actualizaciones se descargan por HTTPS, se verifican con SHA-256 y la versión del ejecutable antes de instalarse, y DiscordX se reinicia. Puedes desactivar la comprobación automática en la bandeja; consulta [Actualizaciones](docs/GUIA.es.md#actualizaciones).
+
 La primera vez tendrás que iniciar sesión en la instancia de Discord de DiscordX. Es independiente del Discord oficial: puedes tener las dos abiertas y DXA solo actúa sobre la de DiscordX.
 
 ## Requisitos
@@ -73,7 +75,7 @@ Compensa si tienes unos 8 GB o más y quieres dejar RAM libre para otras cosas. 
 
 - **Sin cliente propio:** usa el Discord que ya tienes instalado.
 - **Aislado:** la instancia de DiscordX vive en un Job Object; el Discord oficial no entra.
-- **Sin telemetría:** no envía datos; los registros se quedan en `%APPDATA%\DiscordX`.
+- **Sin telemetría:** no envía datos de uso; los registros se quedan en `%APPDATA%\DiscordX`. La única petición automática a la red es la comprobación de actualizaciones en `api.github.com`, que puedes desactivar en la bandeja.
 - **Verificable:** cada release publica el SHA-256; compruébalo con `Get-FileHash`.
 
 El código está en [`src/launcher/discordx-native.cpp`](src/launcher/discordx-native.cpp). La arquitectura completa está en [`docs/ARQUITECTURA.es.md`](docs/ARQUITECTURA.es.md).

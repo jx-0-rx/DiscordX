@@ -14,6 +14,22 @@ The red tray icon has the rest: see how much memory it uses, pause DXA, start wi
 
 **Windows may show a warning** the first time because the program is not signed. You can [verify the download](../SECURITY.md#verify-the-download) or [build it yourself](#build-it).
 
+## Updates
+
+DiscordX checks GitHub for a newer release about once a day (first 15 seconds after it starts, then every 24 hours). If there is one, a notification appears and the tray menu shows **Install update vX.Y.Z** and **View release notes**. You can also use **Check for updates** at any time, or **Check for updates automatically** to turn automatic checks off or on.
+
+From a terminal you can use:
+
+- `DiscordX.exe --actualizar` (or `--update`): check and, if there is a newer version, offer to install it and restart DiscordX. If DiscordX is already running, the running instance is asked to do it.
+- `DiscordX.exe --comprobar-actualizacion` (or `--check-update`): only check and report the result.
+- Add `--silent` to either one to skip the messages.
+
+When you install an update, DiscordX downloads `DiscordX.exe` and `SHA256SUMS.txt` from the latest GitHub release over HTTPS. It verifies the SHA-256 against `SHA256SUMS.txt` (and against GitHub's asset digest when present) and checks that the downloaded executable is `DiscordX` with the expected version. Only then does it copy the file next to the current executable, start a small helper in `%TEMP%`, exit, replace `DiscordX.exe` and restart DiscordX. If anything fails, the current version is kept.
+
+- Automatic checks only contact `api.github.com`; no usage data is sent. The choice and the last check are saved in `%APPDATA%\DiscordX\update.txt`.
+- Updates work for installed and portable copies as long as DiscordX's folder is writable. The installed copy also updates the version shown in Windows' installed apps list.
+- `--hidden`, `--portable`, `--no-wincomp` and the language are kept when DiscordX restarts after an update.
+
 ## Questions
 
 **Why doesn't it install Discord?**
@@ -29,7 +45,7 @@ We cannot guarantee it won't. DiscordX is not a Discord product.
 Yes. DiscordX opens its own instance with separate data; the official Discord uses its own and DXA does not touch it. You can have both open.
 
 **Does it send data?**
-No. What it learns and its logs stay in `%APPDATA%\DiscordX`.
+No usage data. What it learns and its logs stay in `%APPDATA%\DiscordX`. If automatic updates are on, it contacts `api.github.com` once a day to check the latest version; you can turn that off in the tray.
 
 **What language is it in?**
 Spanish and English. It detects the Windows language; change it in the tray (**Idioma / Language**) or with `--lang=es` / `--lang=en`.

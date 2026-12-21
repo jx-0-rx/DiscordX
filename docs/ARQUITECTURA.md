@@ -11,6 +11,7 @@ DiscordX.exe
 ├── Installer (self-copy, shortcuts, uninstall)
 ├── Discord launcher (own instance + Job Object)
 ├── DXA governor (memory, CPU, pages)
+├── Updater (GitHub check, SHA-256 verification, self-replace)
 ├── Tray and monitor
 └── Local log (%APPDATA%\DiscordX)
 ```
@@ -44,15 +45,23 @@ DiscordX.exe
 - The monitor shows private RAM, commit, DiscordX's own RAM and the compressor total.
 - **Close DiscordX's Discord** only closes the governed instance.
 
+## Updates
+
+- The background check reads `https://api.github.com/repos/jx-0-rx/DiscordX/releases/latest` (15 s after startup and then every 24 h). The setting, last check and last notified version live in `%APPDATA%\DiscordX\update.txt`; automatic checks can be disabled from the tray. The check can also be run manually from the tray or with `--actualizar` / `--comprobar-actualizacion`.
+- An available release is compared by numeric version (`vMAJOR.MINOR.PATCH`); only a newer version is offered.
+- On install it downloads `DiscordX.exe` and `SHA256SUMS.txt` from the release over HTTPS (WinHTTP, system TLS validation, HTTPS-to-HTTP redirects disallowed). It checks the SHA-256 from `SHA256SUMS.txt`, cross-checks GitHub's asset `digest` when present, and verifies the downloaded file's `ProductName` is `DiscordX` and its `ProductVersion` matches the release tag. Nothing is executed or replaced before all checks pass.
+- The verified file is copied to `DiscordX.exe.new` next to the running executable. A temporary helper copy (`%TEMP%\DiscordX-updater-*.exe`) waits for DiscordX to exit, atomically replaces the executable, updates `DisplayVersion` in the uninstall registry entry when installed, restarts DiscordX with the preserved flags and deletes itself (stale helpers are cleaned on later starts). If replacement fails, the old executable is relaunched and an error is shown.
+- Download and verification run in a worker thread behind a cancellable progress window; logs go to the `actualizacion` event in `dxa-log.csv`.
+
 ## Language
 
 The UI is in Spanish and English. At startup it detects the Windows language; the choice is saved in `%APPDATA%\DiscordX\lang.txt`. `--lang=es|en` forces the language for that run and the tray has **Idioma / Language** to change it.
 
 ## Data and privacy
 
-- Logs and learning data: `%APPDATA%\DiscordX`.
+- Logs, learning data and update preferences: `%APPDATA%\DiscordX`.
 - Governed Discord instance data: `%APPDATA%\DiscordX\DiscordData`.
-- No telemetry is sent and no data is uploaded.
+- No telemetry is sent and no data is uploaded. If automatic updates are enabled, the only automatic network request is the version check to `api.github.com`; it can be turned off in the tray.
 
 ## Version
 
@@ -67,7 +76,7 @@ npm run build:native
 ```
 
 - `.github/workflows/comprobar.yml` builds, checks the version and checks that there are no external DLLs.
-- `.github/workflows/publicar.yml` runs on a `v*` tag: it builds, verifies and attaches `DiscordX.exe` and `SHA256SUMS.txt` to the release.
+- `.github/workflows/publicar.yml` runs on a `v*` tag: it builds, verifies and attaches `DiscordX.exe` and `SHA256SUMS.txt` to the release. `SHA256SUMS.txt` is also what the built-in updater checks before installing a release.
 - The release publishes the executable's SHA-256.
 
 ## Security

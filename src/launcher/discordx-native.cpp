@@ -27,6 +27,7 @@
 #include <softpub.h>
 #include <shlwapi.h>
 #include <winver.h>
+#include <wincrypt.h>
 
 #include <algorithm>
 #include <atomic>
@@ -36,6 +37,7 @@
 #include <cstdio>
 #include <cctype>
 #include <cstring>
+#include <cstdlib>
 #include <cwchar>
 #include <ctime>
 #include <fstream>
@@ -76,7 +78,11 @@ static const wchar_t* Tr(const wchar_t* es, const wchar_t* en) {
 }
 
 static constexpr DWORD WM_TRAYICON = WM_APP + 1;
+static constexpr DWORD WM_UPDATE_EVENT = WM_APP + 2;
+static constexpr DWORD WM_UPDATE_COMMAND = WM_APP + 3;
 static constexpr UINT_PTR TIMER_DXA = 1;
+static constexpr UINT_PTR TIMER_UPDATE = 2;
+static constexpr UINT_PTR TIMER_TEMP_CLEANUP = 3;
 
 static constexpr int IDM_OPEN = 1001;
 static constexpr int IDM_MONITOR = 1002;
@@ -91,6 +97,9 @@ static constexpr int IDM_EXIT = 1010;
 static constexpr int IDM_OPEN_OFFICIAL = 1011;
 static constexpr int IDM_LANG_ES = 1012;
 static constexpr int IDM_LANG_EN = 1013;
+static constexpr int IDM_CHECK_UPDATE = 1014;
+static constexpr int IDM_AUTO_UPDATE = 1015;
+static constexpr int IDM_UPDATE_NOTES = 1016;
 
 static constexpr int PAGEIN_BATCH_PAGES = 4096;
 static constexpr DWORD PAGE_NOCACHE_OR_WC = PAGE_NOCACHE | PAGE_WRITECOMBINE;
@@ -178,6 +187,8 @@ static HWND g_hwnd = nullptr;
 static NOTIFYICONDATAW g_nid = {};
 static HICON g_icon = nullptr;
 static HANDLE g_mutex = nullptr;
+static bool g_startHidden = false;
+static std::wstring g_relaunchArgs;
 static bool g_dxaEnabled = true;
 static bool g_singleAppCoupled = true;
 static bool g_discordLoaded = false;   // main Discord window is past its loading title (see DiscordLoaded)
@@ -590,6 +601,9 @@ static bool GetSystemMemory(DWORD &loadPct, double &availMB, double &totalMB) {
 }
 
 static void LogRow(const std::string &evt, const std::string &detail) {
+  // Update/install worker threads log too; serialize writes to the CSV.
+  static std::mutex *logMx = new std::mutex();
+  std::lock_guard<std::mutex> logLock(*logMx);
   std::string path = WToUtf8(GetDataDir() + L"\\dxa-log.csv");
   bool exists = GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES;
   if (exists) {
@@ -2704,6 +2718,1417 @@ static void CALLBACK DiscordWinEvent(HWINEVENTHOOK, DWORD ev, HWND hwnd, LONG id
   SetTimer(g_hwnd, TIMER_DXA, 1, nullptr);
 }
 
+// ---------------------------------------------------------------------------
+// Updates: check GitHub releases, verify SHA-256, replace DiscordX.exe safely.
+// ---------------------------------------------------------------------------
+#ifndef DX_UPDATE_API_URL
+#define DX_UPDATE_API_URL L"https://api.github.com/repos/jx-0-rx/DiscordX/releases/latest"
+#endif
+
+static constexpr DWORD UPDATE_CHECK_INTERVAL_SEC = 24 * 60 * 60;
+static constexpr DWORD UPDATE_STARTUP_DELAY_MS = 15000;
+static constexpr uint64_t UPDATE_MAX_BYTES = 64ULL * 1024 * 1024;
+
+struct UpdateRelease {
+  std::wstring version;
+  std::wstring tag;
+  std::wstring exeUrl;
+  std::wstring sumsUrl;
+  std::wstring digest;
+  std::wstring htmlUrl;
+};
+
+struct UpdatePrefs {
+  bool autoCheck = true;
+  long long lastCheck = 0;
+  std::wstring notifiedVersion;
+};
+
+static std::atomic<bool> g_updateChecking{false};
+static std::atomic<bool> g_updateInstalling{false};
+static UpdatePrefs g_updatePrefs;
+static std::wstring g_updateApplyError;
+
+static std::wstring GetTempDirPath() {
+  wchar_t tmp[MAX_PATH] = {};
+  if (GetTempPathW(MAX_PATH, tmp) == 0) return L"";
+  std::wstring s = tmp;
+  while (!s.empty() && (s.back() == L'\\' || s.back() == L'/')) s.pop_back();
+  return s;
+}
+
+static void CleanupStaleUpdateFiles() {
+  std::wstring tmp = GetTempDirPath();
+  if (tmp.empty()) return;
+  WIN32_FIND_DATAW fd = {};
+  HANDLE hf = FindFirstFileW((tmp + L"\\DiscordX-updater-*.exe").c_str(), &fd);
+  if (hf == INVALID_HANDLE_VALUE) return;
+  FILETIME ftNow = {};
+  GetSystemTimeAsFileTime(&ftNow);
+  ULARGE_INTEGER now = {};
+  now.LowPart = ftNow.dwLowDateTime;
+  now.HighPart = ftNow.dwHighDateTime;
+  do {
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+    ULARGE_INTEGER wt = {};
+    wt.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+    wt.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+    if (now.QuadPart > wt.QuadPart && (now.QuadPart - wt.QuadPart) > 10ULL * 10000000ULL)
+      DeleteFileW((tmp + L"\\" + fd.cFileName).c_str());
+  } while (FindNextFileW(hf, &fd));
+  FindClose(hf);
+}
+
+static bool ParseVersion(const std::wstring &s, int out[4]) {
+  out[0] = out[1] = out[2] = out[3] = 0;
+  size_t i = 0;
+  if (i < s.size() && (s[i] == L'v' || s[i] == L'V')) i++;
+  if (i >= s.size()) return false;
+  int part = 0;
+  while (i < s.size() && part < 4) {
+    if (s[i] < L'0' || s[i] > L'9') return false;
+    long val = 0;
+    int digits = 0;
+    while (i < s.size() && s[i] >= L'0' && s[i] <= L'9') {
+      if (digits >= 9) return false;
+      val = val * 10 + (s[i] - L'0');
+      digits++;
+      i++;
+    }
+    out[part++] = (int)val;
+    if (i < s.size() && s[i] == L'.') {
+      i++;
+      if (i >= s.size()) return false;
+      continue;
+    }
+    break;
+  }
+  return part > 0 && i == s.size();
+}
+
+static int CompareVersionArrays(const int a[4], const int b[4]) {
+  for (int i = 0; i < 4; i++) {
+    if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+static int CompareVersions(const std::wstring &a, const std::wstring &b) {
+  int va[4], vb[4];
+  if (!ParseVersion(a, va) || !ParseVersion(b, vb)) return 0;
+  return CompareVersionArrays(va, vb);
+}
+
+static bool IsHex64(const std::string &s) {
+  if (s.size() != 64) return false;
+  for (char ch : s) {
+    if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'))) return false;
+  }
+  return true;
+}
+
+static std::string LowerAscii(std::string s) {
+  for (char &ch : s) if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+  return s;
+}
+
+static bool EqualsNoCaseAscii(const std::string &a, const char *b) {
+  size_t n = strlen(b);
+  if (a.size() != n) return false;
+  for (size_t i = 0; i < n; i++) {
+    char x = a[i], y = b[i];
+    if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+    if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+    if (x != y) return false;
+  }
+  return true;
+}
+
+static bool ParseSha256Sums(const std::string &text, std::string &hashOut) {
+  size_t pos = 0;
+  if (text.size() >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB &&
+      (unsigned char)text[2] == 0xBF) pos = 3;
+  while (pos < text.size()) {
+    size_t nl = text.find('\n', pos);
+    std::string line = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+    pos = (nl == std::string::npos) ? text.size() : nl + 1;
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    size_t a = 0;
+    while (a < line.size() && (line[a] == ' ' || line[a] == '\t')) a++;
+    if (a >= line.size()) continue;
+    size_t b = a;
+    while (b < line.size() && line[b] != ' ' && line[b] != '\t') b++;
+    std::string hash = line.substr(a, b - a);
+    if (!IsHex64(hash)) continue;
+    while (b < line.size() && (line[b] == ' ' || line[b] == '\t')) b++;
+    if (b < line.size() && line[b] == '*') b++;
+    std::string name = line.substr(b);
+    while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.pop_back();
+    size_t slash = name.find_last_of("/\\");
+    if (slash != std::string::npos) name = name.substr(slash + 1);
+    if (EqualsNoCaseAscii(name, "DiscordX.exe")) {
+      hashOut = LowerAscii(hash);
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool Sha256File(const std::wstring &path, std::string &hexOut) {
+  HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                         FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return false;
+  HCRYPTPROV prov = 0;
+  HCRYPTHASH hash = 0;
+  bool ok = false;
+  if (CryptAcquireContextW(&prov, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) {
+    if (CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash)) {
+      std::vector<BYTE> buf(64 * 1024);
+      bool readOk = true;
+      for (;;) {
+        DWORD rd = 0;
+        if (!ReadFile(f, buf.data(), (DWORD)buf.size(), &rd, nullptr)) { readOk = false; break; }
+        if (rd == 0) break;
+        if (!CryptHashData(hash, buf.data(), rd, 0)) { readOk = false; break; }
+      }
+      if (readOk) {
+        BYTE digest[32] = {};
+        DWORD len = sizeof(digest);
+        if (CryptGetHashParam(hash, HP_HASHVAL, digest, &len, 0) && len == sizeof(digest)) {
+          static const char HEX[] = "0123456789abcdef";
+          hexOut.clear();
+          hexOut.reserve(64);
+          for (BYTE b : digest) {
+            hexOut.push_back(HEX[b >> 4]);
+            hexOut.push_back(HEX[b & 15]);
+          }
+          ok = true;
+        }
+      }
+      CryptDestroyHash(hash);
+    }
+    CryptReleaseContext(prov, 0);
+  }
+  CloseHandle(f);
+  return ok;
+}
+
+struct ExeVersionInfo {
+  std::wstring productName;
+  std::wstring productVersion;
+  bool ok = false;
+};
+
+static ExeVersionInfo ReadExeVersionInfo(const std::wstring &path) {
+  ExeVersionInfo vi;
+  DWORD dummy = 0;
+  DWORD size = GetFileVersionInfoSizeW(path.c_str(), &dummy);
+  if (!size) return vi;
+  std::vector<BYTE> data(size);
+  if (!GetFileVersionInfoW(path.c_str(), 0, size, data.data())) return vi;
+  VS_FIXEDFILEINFO *fi = nullptr;
+  UINT len = 0;
+  if (VerQueryValueW(data.data(), L"\\", (LPVOID*)&fi, &len) && fi) {
+    wchar_t buf[64] = {};
+    swprintf(buf, 64, L"%u.%u.%u.%u",
+             (unsigned)HIWORD(fi->dwProductVersionMS), (unsigned)LOWORD(fi->dwProductVersionMS),
+             (unsigned)HIWORD(fi->dwProductVersionLS), (unsigned)LOWORD(fi->dwProductVersionLS));
+    vi.productVersion = buf;
+  }
+  struct LangCp { WORD lang; WORD cp; };
+  LangCp *tr = nullptr;
+  UINT trLen = 0;
+  if (VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation", (LPVOID*)&tr, &trLen) &&
+      tr && trLen >= sizeof(LangCp)) {
+    wchar_t key[128] = {};
+    swprintf(key, 128, L"\\StringFileInfo\\%04x%04x\\ProductName", tr[0].lang, tr[0].cp);
+    wchar_t *val = nullptr;
+    UINT vlen = 0;
+    if (VerQueryValueW(data.data(), key, (LPVOID*)&val, &vlen) && val) vi.productName = val;
+  }
+  vi.ok = !vi.productVersion.empty() && !vi.productName.empty();
+  return vi;
+}
+
+// Minimal JSON reader for GitHub's release payload. It skips unknown fields
+// without needing a full DOM, so release notes can contain anything.
+namespace MiniJson {
+  struct Cur { const std::string *s; size_t i; };
+  static void Ws(Cur &c) {
+    while (c.i < c.s->size() && (unsigned char)(*c.s)[c.i] <= ' ') c.i++;
+  }
+  static int HexVal(char ch) {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+    return -1;
+  }
+  static void Utf8Append(std::string &out, unsigned cp) {
+    if (cp < 0x80) out.push_back((char)cp);
+    else if (cp < 0x800) {
+      out.push_back((char)(0xC0 | (cp >> 6)));
+      out.push_back((char)(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+      out.push_back((char)(0xE0 | (cp >> 12)));
+      out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+      out.push_back((char)(0x80 | (cp & 0x3F)));
+    } else {
+      out.push_back((char)(0xF0 | (cp >> 18)));
+      out.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+      out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+      out.push_back((char)(0x80 | (cp & 0x3F)));
+    }
+  }
+  static bool Str(Cur &c, std::string &out) {
+    Ws(c);
+    if (c.i >= c.s->size() || (*c.s)[c.i] != '"') return false;
+    c.i++;
+    out.clear();
+    while (c.i < c.s->size()) {
+      unsigned char ch = (unsigned char)(*c.s)[c.i++];
+      if (ch == '"') return true;
+      if (ch == '\\') {
+        if (c.i >= c.s->size()) return false;
+        char e = (*c.s)[c.i++];
+        switch (e) {
+          case '"': out.push_back('"'); break;
+          case '\\': out.push_back('\\'); break;
+          case '/': out.push_back('/'); break;
+          case 'b': out.push_back('\b'); break;
+          case 'f': out.push_back('\f'); break;
+          case 'n': out.push_back('\n'); break;
+          case 'r': out.push_back('\r'); break;
+          case 't': out.push_back('\t'); break;
+          case 'u': {
+            if (c.i + 4 > c.s->size()) return false;
+            unsigned cp = 0;
+            for (int k = 0; k < 4; k++) {
+              int v = HexVal((*c.s)[c.i++]);
+              if (v < 0) return false;
+              cp = cp * 16 + (unsigned)v;
+            }
+            if (cp >= 0xD800 && cp <= 0xDBFF && c.i + 6 <= c.s->size() &&
+                (*c.s)[c.i] == '\\' && (*c.s)[c.i + 1] == 'u') {
+              size_t save = c.i;
+              c.i += 2;
+              unsigned lo = 0;
+              bool ok = true;
+              for (int k = 0; k < 4; k++) {
+                int v = HexVal((*c.s)[c.i++]);
+                if (v < 0) { ok = false; break; }
+                lo = lo * 16 + (unsigned)v;
+              }
+              if (ok && lo >= 0xDC00 && lo <= 0xDFFF)
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+              else
+                c.i = save;
+            }
+            Utf8Append(out, cp);
+            break;
+          }
+          default: return false;
+        }
+      } else {
+        out.push_back((char)ch);
+      }
+    }
+    return false;
+  }
+  static bool Num(Cur &c) {
+    size_t start = c.i;
+    if (c.i < c.s->size() && (*c.s)[c.i] == '-') c.i++;
+    size_t d0 = c.i;
+    while (c.i < c.s->size() && (*c.s)[c.i] >= '0' && (*c.s)[c.i] <= '9') c.i++;
+    if (c.i == d0) return false;
+    if (c.i < c.s->size() && (*c.s)[c.i] == '.') {
+      c.i++;
+      size_t f0 = c.i;
+      while (c.i < c.s->size() && (*c.s)[c.i] >= '0' && (*c.s)[c.i] <= '9') c.i++;
+      if (c.i == f0) return false;
+    }
+    if (c.i < c.s->size() && ((*c.s)[c.i] == 'e' || (*c.s)[c.i] == 'E')) {
+      c.i++;
+      if (c.i < c.s->size() && ((*c.s)[c.i] == '+' || (*c.s)[c.i] == '-')) c.i++;
+      size_t e0 = c.i;
+      while (c.i < c.s->size() && (*c.s)[c.i] >= '0' && (*c.s)[c.i] <= '9') c.i++;
+      if (c.i == e0) return false;
+    }
+    return c.i > start;
+  }
+  static bool Skip(Cur &c, int depth = 0) {
+    if (depth > 64) return false;
+    Ws(c);
+    if (c.i >= c.s->size()) return false;
+    char ch = (*c.s)[c.i];
+    if (ch == '"') {
+      std::string tmp;
+      return Str(c, tmp);
+    }
+    if (ch == '{') {
+      c.i++;
+      Ws(c);
+      if (c.i < c.s->size() && (*c.s)[c.i] == '}') { c.i++; return true; }
+      for (;;) {
+        std::string key;
+        if (!Str(c, key)) return false;
+        Ws(c);
+        if (c.i >= c.s->size() || (*c.s)[c.i] != ':') return false;
+        c.i++;
+        if (!Skip(c, depth + 1)) return false;
+        Ws(c);
+        if (c.i >= c.s->size()) return false;
+        if ((*c.s)[c.i] == ',') { c.i++; continue; }
+        if ((*c.s)[c.i] == '}') { c.i++; return true; }
+        return false;
+      }
+    }
+    if (ch == '[') {
+      c.i++;
+      Ws(c);
+      if (c.i < c.s->size() && (*c.s)[c.i] == ']') { c.i++; return true; }
+      for (;;) {
+        if (!Skip(c, depth + 1)) return false;
+        Ws(c);
+        if (c.i >= c.s->size()) return false;
+        if ((*c.s)[c.i] == ',') { c.i++; continue; }
+        if ((*c.s)[c.i] == ']') { c.i++; return true; }
+        return false;
+      }
+    }
+    if (ch == 't' && c.s->compare(c.i, 4, "true") == 0) { c.i += 4; return true; }
+    if (ch == 'f' && c.s->compare(c.i, 5, "false") == 0) { c.i += 5; return true; }
+    if (ch == 'n' && c.s->compare(c.i, 4, "null") == 0) { c.i += 4; return true; }
+    return Num(c);
+  }
+}
+
+struct ParsedRelease {
+  std::string tag;
+  std::string htmlUrl;
+  std::string exeUrl;
+  std::string sumsUrl;
+  std::string exeDigest;
+};
+
+static bool ParseLatestReleaseJson(const std::string &json, ParsedRelease &out) {
+  using namespace MiniJson;
+  Cur c{ &json, 0 };
+  Ws(c);
+  if (c.i >= json.size() || json[c.i] != '{') return false;
+  c.i++;
+  bool haveTag = false, haveExe = false;
+  Ws(c);
+  if (c.i < json.size() && json[c.i] == '}') return false;
+  for (;;) {
+    std::string key;
+    if (!Str(c, key)) return false;
+    Ws(c);
+    if (c.i >= json.size() || json[c.i] != ':') return false;
+    c.i++;
+    Ws(c);
+    if (key == "tag_name") {
+      if (!Str(c, out.tag)) return false;
+      haveTag = true;
+    } else if (key == "html_url") {
+      if (!Str(c, out.htmlUrl)) return false;
+    } else if (key == "assets") {
+      if (c.i >= json.size() || json[c.i] != '[') return false;
+      c.i++;
+      Ws(c);
+      if (c.i < json.size() && json[c.i] == ']') {
+        c.i++;
+      } else {
+        for (;;) {
+          Ws(c);
+          if (c.i >= json.size() || json[c.i] != '{') return false;
+          c.i++;
+          std::string name, url, digest;
+          Ws(c);
+          if (c.i < json.size() && json[c.i] == '}') {
+            c.i++;
+          } else {
+            for (;;) {
+              std::string ak;
+              if (!Str(c, ak)) return false;
+              Ws(c);
+              if (c.i >= json.size() || json[c.i] != ':') return false;
+              c.i++;
+              Ws(c);
+              if (ak == "name") {
+                if (!Str(c, name)) return false;
+              } else if (ak == "browser_download_url") {
+                if (!Str(c, url)) return false;
+              } else if (ak == "digest") {
+                if (c.i < json.size() && json[c.i] == '"') {
+                  if (!Str(c, digest)) return false;
+                } else if (!Skip(c)) {
+                  return false;
+                }
+              } else if (!Skip(c)) {
+                return false;
+              }
+              Ws(c);
+              if (c.i >= json.size()) return false;
+              if (json[c.i] == ',') { c.i++; continue; }
+              if (json[c.i] == '}') { c.i++; break; }
+              return false;
+            }
+          }
+          if (name == "DiscordX.exe") {
+            out.exeUrl = url;
+            out.exeDigest = digest;
+            haveExe = true;
+          } else if (name == "SHA256SUMS.txt") {
+            out.sumsUrl = url;
+          }
+          Ws(c);
+          if (c.i >= json.size()) return false;
+          if (json[c.i] == ',') { c.i++; continue; }
+          if (json[c.i] == ']') { c.i++; break; }
+          return false;
+        }
+      }
+    } else if (!Skip(c)) {
+      return false;
+    }
+    Ws(c);
+    if (c.i >= json.size()) return false;
+    if (json[c.i] == ',') { c.i++; continue; }
+    if (json[c.i] == '}') { c.i++; break; }
+    return false;
+  }
+  return haveTag && haveExe;
+}
+
+enum UpdateNetResult {
+  NET_OK = 0,
+  NET_NO_CONNECTION,
+  NET_BLOCKED,
+  NET_BAD_REPLY,
+  NET_TOO_BIG,
+  NET_NO_DISK,
+  NET_CANCELLED
+};
+
+static const char *NetResultName(UpdateNetResult r) {
+  switch (r) {
+    case NET_OK: return "ok";
+    case NET_NO_CONNECTION: return "sin conexion";
+    case NET_BLOCKED: return "conexion bloqueada o interceptada";
+    case NET_BAD_REPLY: return "respuesta inesperada";
+    case NET_TOO_BIG: return "respuesta demasiado grande";
+    case NET_NO_DISK: return "no se pudo guardar";
+    case NET_CANCELLED: return "cancelado";
+  }
+  return "error";
+}
+
+static bool UpdateUrlAllowed(const std::wstring &url) {
+  URL_COMPONENTS u = {};
+  u.dwStructSize = sizeof(u);
+  wchar_t host[256] = {}, path[2048] = {}, extra[1024] = {};
+  u.lpszHostName = host; u.dwHostNameLength = 256;
+  u.lpszUrlPath = path; u.dwUrlPathLength = 2048;
+  u.lpszExtraInfo = extra; u.dwExtraInfoLength = 1024;
+  if (!WinHttpCrackUrl(url.c_str(), (DWORD)url.size(), 0, &u)) return false;
+  if (u.nScheme == INTERNET_SCHEME_HTTPS) return true;
+#ifdef DX_ALLOW_INSECURE_UPDATES_FOR_TESTS
+  if (u.nScheme == INTERNET_SCHEME_HTTP) return true;
+#endif
+  return false;
+}
+
+struct HttpHandles {
+  HINTERNET s = nullptr, c = nullptr, r = nullptr;
+  ~HttpHandles() {
+    if (r) WinHttpCloseHandle(r);
+    if (c) WinHttpCloseHandle(c);
+    if (s) WinHttpCloseHandle(s);
+  }
+};
+
+static UpdateNetResult OpenGet(const std::wstring &url, const std::wstring &headers, HttpHandles &h,
+                               DWORD &status, uint64_t &contentLength) {
+  status = 0;
+  contentLength = 0;
+  if (!UpdateUrlAllowed(url)) return NET_BAD_REPLY;
+  URL_COMPONENTS u = {};
+  u.dwStructSize = sizeof(u);
+  wchar_t host[256] = {}, path[2048] = {}, extra[1024] = {};
+  u.lpszHostName = host; u.dwHostNameLength = 256;
+  u.lpszUrlPath = path; u.dwUrlPathLength = 2048;
+  u.lpszExtraInfo = extra; u.dwExtraInfoLength = 1024;
+  if (!WinHttpCrackUrl(url.c_str(), (DWORD)url.size(), 0, &u)) return NET_BAD_REPLY;
+  std::wstring target = path[0] ? path : L"/";
+  if (extra[0]) {
+    target += L"?";
+    target += extra;
+  }
+  std::wstring ua = L"DiscordX/" + GetAppVersion();
+  h.s = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+  if (!h.s) return NET_NO_CONNECTION;
+  DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+  WinHttpSetOption(h.s, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
+  WinHttpSetTimeouts(h.s, 10000, 10000, 15000, 30000);
+  h.c = WinHttpConnect(h.s, host, u.nPort, 0);
+  if (!h.c) {
+    DWORD e = GetLastError();
+    return e == ERROR_WINHTTP_SECURE_FAILURE ? NET_BLOCKED : NET_NO_CONNECTION;
+  }
+  h.r = WinHttpOpenRequest(h.c, L"GET", target.c_str(), nullptr, WINHTTP_NO_REFERER,
+                           WINHTTP_DEFAULT_ACCEPT_TYPES,
+                           u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
+  if (!h.r) return NET_NO_CONNECTION;
+  const wchar_t *hdr = headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str();
+  DWORD hdrLen = headers.empty() ? 0 : (DWORD)-1;
+  if (!WinHttpSendRequest(h.r, hdr, hdrLen, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+      !WinHttpReceiveResponse(h.r, nullptr)) {
+    DWORD e = GetLastError();
+    LogRow("actualizacion", "error de red " + std::to_string(e));
+    return e == ERROR_WINHTTP_SECURE_FAILURE ? NET_BLOCKED : NET_NO_CONNECTION;
+  }
+  DWORD n = sizeof(status);
+  if (!WinHttpQueryHeaders(h.r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                           WINHTTP_HEADER_NAME_BY_INDEX, &status, &n, WINHTTP_NO_HEADER_INDEX))
+    return NET_BAD_REPLY;
+  DWORD len = 0;
+  n = sizeof(len);
+  if (WinHttpQueryHeaders(h.r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                          WINHTTP_HEADER_NAME_BY_INDEX, &len, &n, WINHTTP_NO_HEADER_INDEX))
+    contentLength = len;
+  if (status != 200) {
+    LogRow("actualizacion", "GitHub respondio " + std::to_string(status));
+    return NET_BAD_REPLY;
+  }
+  return NET_OK;
+}
+
+static UpdateNetResult HttpGetString(const std::wstring &url, const std::wstring &headers,
+                                     size_t maxBytes, std::string &out,
+                                     std::atomic<bool> *cancel = nullptr) {
+  out.clear();
+  HttpHandles h;
+  DWORD status = 0;
+  uint64_t len = 0;
+  UpdateNetResult nr = OpenGet(url, headers, h, status, len);
+  if (nr != NET_OK) return nr;
+  if (len > maxBytes) return NET_TOO_BIG;
+  std::vector<char> buf(64 * 1024);
+  for (;;) {
+    if (cancel && cancel->load()) return NET_CANCELLED;
+    DWORD rd = 0;
+    if (!WinHttpReadData(h.r, buf.data(), (DWORD)buf.size(), &rd)) {
+      DWORD e = GetLastError();
+      LogRow("actualizacion", "error de red " + std::to_string(e));
+      return e == ERROR_WINHTTP_SECURE_FAILURE ? NET_BLOCKED : NET_NO_CONNECTION;
+    }
+    if (rd == 0) break;
+    if (out.size() + rd > maxBytes) return NET_TOO_BIG;
+    out.append(buf.data(), rd);
+  }
+  return NET_OK;
+}
+
+static UpdateNetResult HttpDownloadFile(const std::wstring &url, const std::wstring &path,
+                                        const std::wstring &headers, std::atomic<uint64_t> *got,
+                                        std::atomic<uint64_t> *total, std::atomic<bool> *cancel,
+                                        uint64_t maxBytes) {
+  HttpHandles h;
+  DWORD status = 0;
+  uint64_t len = 0;
+  UpdateNetResult nr = OpenGet(url, headers, h, status, len);
+  if (nr != NET_OK) return nr;
+  if (len > maxBytes) return NET_TOO_BIG;
+  if (total) total->store(len);
+  HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return NET_NO_DISK;
+  std::vector<uint8_t> buf(256 * 1024);
+  UpdateNetResult out = NET_OK;
+  for (;;) {
+    if (cancel && cancel->load()) { out = NET_CANCELLED; break; }
+    DWORD rd = 0, wr = 0;
+    if (!WinHttpReadData(h.r, buf.data(), (DWORD)buf.size(), &rd)) {
+      DWORD e = GetLastError();
+      LogRow("actualizacion", "error de red " + std::to_string(e));
+      out = e == ERROR_WINHTTP_SECURE_FAILURE ? NET_BLOCKED : NET_NO_CONNECTION;
+      break;
+    }
+    if (rd == 0) {
+      if (len && got && got->load() != len) out = NET_NO_CONNECTION;
+      break;
+    }
+    if (got) {
+      uint64_t next = got->load() + rd;
+      if (next > maxBytes) { out = NET_TOO_BIG; break; }
+      got->store(next);
+    }
+    if (!WriteFile(f, buf.data(), rd, &wr, nullptr) || wr != rd) {
+      out = NET_NO_DISK;
+      break;
+    }
+  }
+  CloseHandle(f);
+  if (out != NET_OK) DeleteFileW(path.c_str());
+  return out;
+}
+
+struct UpdateState {
+  std::mutex mx;
+  UpdateRelease release;
+  bool hasRelease = false;
+  UpdateNetResult lastNet = NET_OK;
+};
+
+// Intentionally never destroyed: a detached check thread may still be finishing
+// when the process exits.
+static UpdateState &UState() {
+  static UpdateState *s = new UpdateState();
+  return *s;
+}
+
+static bool GetAvailableUpdate(UpdateRelease &out) {
+  UpdateState &st = UState();
+  std::lock_guard<std::mutex> lock(st.mx);
+  if (!st.hasRelease) return false;
+  out = st.release;
+  return true;
+}
+
+static std::wstring UpdateNetErrorText(UpdateNetResult nr) {
+  switch (nr) {
+    case NET_NO_CONNECTION:
+      return Tr(L"No se pudo conectar con GitHub. Comprueba tu conexión a internet.",
+                L"Could not connect to GitHub. Check your internet connection.");
+    case NET_BLOCKED:
+      return Tr(L"Esta red bloquea o intercepta la conexión con GitHub.",
+                L"This network blocks or intercepts the connection to GitHub.");
+    case NET_TOO_BIG:
+      return Tr(L"La respuesta de GitHub es demasiado grande.", L"The response from GitHub is too large.");
+    case NET_NO_DISK:
+      return Tr(L"No se pudo guardar la actualización. Comprueba que haya espacio en el disco.",
+                L"Could not save the update. Check that there is free disk space.");
+    case NET_CANCELLED:
+      return Tr(L"Operación cancelada.", L"Operation cancelled.");
+    default:
+      return Tr(L"GitHub no respondió como se esperaba. Prueba dentro de un rato.",
+                L"GitHub did not respond as expected. Try again later.");
+  }
+}
+
+static UpdateNetResult FetchLatestRelease(UpdateRelease &out) {
+  std::string body;
+  const std::wstring headers = L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
+  UpdateNetResult nr = HttpGetString(DX_UPDATE_API_URL, headers, 1024 * 1024, body);
+  if (nr != NET_OK) return nr;
+  ParsedRelease pr;
+  if (!ParseLatestReleaseJson(body, pr)) {
+    LogRow("actualizacion", "respuesta de GitHub no valida");
+    return NET_BAD_REPLY;
+  }
+  std::wstring tag = Utf8ToW(pr.tag);
+  std::wstring version = tag;
+  if (!version.empty() && (version[0] == L'v' || version[0] == L'V')) version.erase(0, 1);
+  int v[4] = {};
+  if (!ParseVersion(version, v)) {
+    LogRow("actualizacion", "tag de version no valido");
+    return NET_BAD_REPLY;
+  }
+  std::wstring exeUrl = Utf8ToW(pr.exeUrl);
+  if (exeUrl.empty() || !UpdateUrlAllowed(exeUrl)) {
+    LogRow("actualizacion", "URL de descarga no valida");
+    return NET_BAD_REPLY;
+  }
+  std::wstring sumsUrl = Utf8ToW(pr.sumsUrl);
+  if (!sumsUrl.empty() && !UpdateUrlAllowed(sumsUrl)) {
+    LogRow("actualizacion", "URL de SHA256SUMS no valida");
+    return NET_BAD_REPLY;
+  }
+  std::wstring digest = Utf8ToW(pr.exeDigest);
+  std::string digestAscii = WToUtf8(digest);
+  bool hasDigest = digestAscii.rfind("sha256:", 0) == 0 && IsHex64(digestAscii.substr(7));
+  if (sumsUrl.empty() && !hasDigest) {
+    LogRow("actualizacion", "release sin SHA256SUMS.txt ni digest SHA-256");
+    return NET_BAD_REPLY;
+  }
+  out.version = version;
+  out.tag = tag;
+  out.exeUrl = exeUrl;
+  out.sumsUrl = sumsUrl;
+  out.digest = hasDigest ? digest : L"";
+  out.htmlUrl = Utf8ToW(pr.htmlUrl);
+  return NET_OK;
+}
+
+static std::wstring UpdatePrefsPath() {
+  return GetDataDir() + L"\\update.txt";
+}
+
+static void LoadUpdatePrefs() {
+  g_updatePrefs = UpdatePrefs();
+  std::ifstream f(UpdatePrefsPath().c_str(), std::ios::binary);
+  std::string line;
+  while (f && std::getline(f, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.rfind("auto=", 0) == 0) {
+      g_updatePrefs.autoCheck = line.substr(5) != "0";
+    } else if (line.rfind("last=", 0) == 0) {
+      g_updatePrefs.lastCheck = std::atoll(line.c_str() + 5);
+    } else if (line.rfind("notified=", 0) == 0) {
+      g_updatePrefs.notifiedVersion = Utf8ToW(line.substr(9));
+    }
+  }
+}
+
+static void SaveUpdatePrefs() {
+  std::ofstream f(UpdatePrefsPath().c_str(), std::ios::binary | std::ios::trunc);
+  if (!f) return;
+  f << "auto=" << (g_updatePrefs.autoCheck ? "1" : "0") << "\n";
+  f << "last=" << g_updatePrefs.lastCheck << "\n";
+  f << "notified=" << WToUtf8(g_updatePrefs.notifiedVersion) << "\n";
+}
+
+static void ScheduleNextUpdateCheck() {
+  if (!g_hwnd) return;
+  KillTimer(g_hwnd, TIMER_UPDATE);
+  if (!g_updatePrefs.autoCheck) return;
+  long long now = (long long)std::time(nullptr);
+  long long elapsed = now - g_updatePrefs.lastCheck;
+  long long remain = (long long)UPDATE_CHECK_INTERVAL_SEC - elapsed;
+  DWORD delay;
+  if (g_updatePrefs.lastCheck <= 0 || elapsed < 0 || remain <= 0) {
+    delay = UPDATE_STARTUP_DELAY_MS;
+  } else {
+    long long ms = remain * 1000LL;
+    if (ms < 5000) ms = 5000;
+    delay = (DWORD)std::min<long long>(ms, (long long)USER_TIMER_MAXIMUM);
+  }
+  SetTimer(g_hwnd, TIMER_UPDATE, delay, nullptr);
+}
+
+namespace UpdateInstall {
+  enum Result {
+    RUNNING = 0,
+    DONE,
+    CANCELLED,
+    NO_CONNECTION,
+    BLOCKED,
+    BAD_REPLY,
+    BAD_HASH,
+    BAD_VERSION,
+    NO_DISK,
+    STAGE_FAILED
+  };
+  static const char *NAMES[] = {
+    "en curso", "instalada", "cancelada", "sin conexion", "conexion bloqueada o interceptada",
+    "respuesta inesperada", "hash SHA-256 no valido", "version del ejecutable no valida",
+    "no se pudo guardar", "no se pudo preparar el archivo"
+  };
+  static std::atomic<uint64_t> got{0}, total{0};
+  static std::atomic<int> phase{0};
+  static std::atomic<bool> cancel{false};
+  static std::atomic<int> result{RUNNING};
+  static HWND label = nullptr, bar = nullptr, button = nullptr;
+  static std::wstring preparedStaging;
+  static std::wstring targetVersion;
+
+  static Result FromNet(UpdateNetResult nr) {
+    switch (nr) {
+      case NET_OK: return DONE;
+      case NET_NO_CONNECTION: return NO_CONNECTION;
+      case NET_BLOCKED: return BLOCKED;
+      case NET_CANCELLED: return CANCELLED;
+      case NET_NO_DISK: return NO_DISK;
+      default: return BAD_REPLY;
+    }
+  }
+
+  static Result Work(const UpdateRelease &rel) {
+    phase = 0;
+    preparedStaging.clear();
+    targetVersion = rel.version;
+    std::wstring tmp = GetTempDirPath();
+    if (tmp.empty()) return NO_DISK;
+    std::wstring dir = tmp + L"\\DiscordX-Update-" + std::to_wstring(GetCurrentProcessId()) +
+                       L"-" + std::to_wstring(GetTickCount64());
+    if (!CreateDirectoryW(dir.c_str(), nullptr)) return NO_DISK;
+    std::wstring exePath = dir + L"\\DiscordX.exe";
+    std::wstring sumsPath = dir + L"\\SHA256SUMS.txt";
+    auto cleanup = [&]() {
+      DeleteFileW(exePath.c_str());
+      DeleteFileW(sumsPath.c_str());
+      RemoveDirectoryW(dir.c_str());
+    };
+    auto fail = [&](Result r, const char *why) {
+      LogRow("actualizacion", std::string("descarga fallida: ") + why);
+      cleanup();
+      return r;
+    };
+
+    std::string expected;
+    if (!rel.sumsUrl.empty()) {
+      std::string sums;
+      UpdateNetResult nr = HttpGetString(rel.sumsUrl, L"", 64 * 1024, sums, &cancel);
+      if (nr != NET_OK) return fail(FromNet(nr), NetResultName(nr));
+      if (!ParseSha256Sums(sums, expected)) return fail(BAD_REPLY, "SHA256SUMS.txt sin DiscordX.exe");
+    }
+    std::string apiDigest;
+    {
+      std::string d = WToUtf8(rel.digest);
+      if (d.rfind("sha256:", 0) == 0 && IsHex64(d.substr(7))) apiDigest = LowerAscii(d.substr(7));
+    }
+    if (!apiDigest.empty()) {
+      if (!expected.empty() && expected != apiDigest)
+        return fail(BAD_HASH, "SHA256SUMS y digest de GitHub no coinciden");
+      if (expected.empty()) expected = apiDigest;
+    }
+    if (expected.empty()) return fail(BAD_REPLY, "sin hash SHA-256");
+    if (cancel) return fail(CANCELLED, "cancelado");
+
+    phase = 1;
+    got = 0;
+    total = 0;
+    UpdateNetResult nr = HttpDownloadFile(rel.exeUrl, exePath, L"", &got, &total, &cancel, UPDATE_MAX_BYTES);
+    if (cancel) return fail(CANCELLED, "cancelado");
+    if (nr != NET_OK) return fail(FromNet(nr), NetResultName(nr));
+
+    phase = 2;
+    std::string actual;
+    if (!Sha256File(exePath, actual)) return fail(NO_DISK, "no se pudo leer el archivo descargado");
+    if (actual != expected) return fail(BAD_HASH, "hash SHA-256 no coincide");
+
+    ExeVersionInfo vi = ReadExeVersionInfo(exePath);
+    int want[4] = {}, have[4] = {};
+    if (!vi.ok || _wcsicmp(vi.productName.c_str(), L"DiscordX") != 0 ||
+        !ParseVersion(vi.productVersion, have) || !ParseVersion(rel.version, want) ||
+        CompareVersionArrays(have, want) != 0) {
+      return fail(BAD_VERSION, "version o producto del ejecutable no coincide");
+    }
+
+    if (cancel) return fail(CANCELLED, "cancelado");
+    phase = 3;
+    wchar_t self[MAX_PATH] = {};
+    if (!GetModuleFileNameW(nullptr, self, MAX_PATH))
+      return fail(STAGE_FAILED, "no se pudo leer la ruta de DiscordX.exe");
+    std::wstring staging = std::wstring(self) + L".new";
+    if (!CopyFileW(exePath.c_str(), staging.c_str(), FALSE)) {
+      DWORD err = GetLastError();
+      if (err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS) {
+        DeleteFileW(staging.c_str());
+        if (!CopyFileW(exePath.c_str(), staging.c_str(), FALSE)) {
+          std::string why = "no se pudo copiar a la carpeta de DiscordX (error " +
+                            std::to_string(GetLastError()) + ")";
+          return fail(STAGE_FAILED, why.c_str());
+        }
+      } else {
+        std::string why = "no se pudo copiar a la carpeta de DiscordX (error " +
+                          std::to_string(err) + ")";
+        return fail(STAGE_FAILED, why.c_str());
+      }
+    }
+    std::string stagedHash;
+    if (!Sha256File(staging, stagedHash) || stagedHash != expected) {
+      DeleteFileW(staging.c_str());
+      return fail(STAGE_FAILED, "la copia preparada no coincide");
+    }
+    if (cancel) {
+      DeleteFileW(staging.c_str());
+      cleanup();
+      return CANCELLED;
+    }
+    cleanup();
+    preparedStaging = staging;
+    LogRow("actualizacion", "v" + WToUtf8(rel.version) + " descargada y verificada");
+    return DONE;
+  }
+
+  static LRESULT CALLBACK Proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+      case WM_TIMER: {
+        if (result != RUNNING) { DestroyWindow(w); return 0; }
+        wchar_t t[192];
+        int ph = phase.load();
+        if (ph == 0) {
+          wcscpy(t, Tr(L"Conectando con GitHub...", L"Connecting to GitHub..."));
+        } else if (ph == 1) {
+          uint64_t g = got.load(), tot = total.load();
+          if (tot > 0) {
+            _snwprintf(t, 192, Tr(L"Descargando DiscordX v%s: %.1f de %.1f MB",
+                                  L"Downloading DiscordX v%s: %.1f of %.1f MB"),
+                       targetVersion.c_str(), g / 1048576.0, tot / 1048576.0);
+          } else if (g > 0) {
+            _snwprintf(t, 192, Tr(L"Descargando DiscordX v%s: %.1f MB",
+                                  L"Downloading DiscordX v%s: %.1f MB"),
+                       targetVersion.c_str(), g / 1048576.0);
+          } else {
+            _snwprintf(t, 192, Tr(L"Descargando DiscordX v%s...", L"Downloading DiscordX v%s..."),
+                       targetVersion.c_str());
+          }
+          if (tot > 0) SendMessageW(bar, PBM_SETPOS, (WPARAM)std::min<uint64_t>(100, g * 100 / tot), 0);
+        } else if (ph == 2) {
+          wcscpy(t, Tr(L"Comprobando SHA-256 y versión...", L"Checking SHA-256 and version..."));
+          SendMessageW(bar, PBM_SETPOS, 100, 0);
+        } else {
+          wcscpy(t, Tr(L"Preparando la actualización...", L"Preparing the update..."));
+          SendMessageW(bar, PBM_SETPOS, 100, 0);
+        }
+        wchar_t old[192] = {};
+        GetWindowTextW(label, old, 192);
+        if (wcscmp(old, t) != 0) SetWindowTextW(label, t);
+        return 0;
+      }
+      case WM_COMMAND:
+        if (LOWORD(wp) != IDCANCEL) break;
+        // fallthrough
+      case WM_CLOSE:
+        if (phase < 3) {
+          cancel = true;
+          EnableWindow(button, FALSE);
+        }
+        return 0;
+      case WM_CTLCOLORSTATIC:
+        SetBkMode((HDC)wp, TRANSPARENT);
+        return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+    }
+    return DefWindowProcW(w, m, wp, lp);
+  }
+
+  static Result RunOnce(const UpdateRelease &rel, bool silent) {
+    got = 0;
+    total = 0;
+    cancel = false;
+    result = RUNNING;
+    phase = 0;
+    preparedStaging.clear();
+    targetVersion = rel.version;
+    if (silent) {
+      Result r = Work(rel);
+      result = r;
+      return r;
+    }
+    HINSTANCE hi = GetModuleHandleW(nullptr);
+    INITCOMMONCONTROLSEX ic = { sizeof(ic), ICC_PROGRESS_CLASS };
+    InitCommonControlsEx(&ic);
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = Proc;
+    wc.hInstance = hi;
+    wc.lpszClassName = L"DiscordXActualizar";
+    wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1));
+    RegisterClassExW(&wc);
+    const DWORD style = WS_CAPTION | WS_SYSMENU;
+    RECT rc = { 0, 0, 440, 130 };
+    AdjustWindowRect(&rc, style, FALSE);
+    int W = rc.right - rc.left, H = rc.bottom - rc.top;
+    HWND w = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName,
+                             Tr(L"Actualizar DiscordX", L"Update DiscordX"), style,
+                             (GetSystemMetrics(SM_CXSCREEN) - W) / 2,
+                             (GetSystemMetrics(SM_CYSCREEN) - H) / 2,
+                             W, H, nullptr, nullptr, hi, nullptr);
+    label = CreateWindowExW(0, L"STATIC", Tr(L"Conectando con GitHub...", L"Connecting to GitHub..."),
+                            WS_CHILD | WS_VISIBLE, 20, 18, 400, 20, w, nullptr, hi, nullptr);
+    bar = CreateWindowExW(0, PROGRESS_CLASSW, nullptr, WS_CHILD | WS_VISIBLE,
+                          20, 46, 400, 14, w, nullptr, hi, nullptr);
+    button = CreateWindowExW(0, L"BUTTON", Tr(L"Cancelar", L"Cancel"),
+                             WS_CHILD | WS_VISIBLE | WS_TABSTOP, 330, 80, 90, 30, w,
+                             (HMENU)(INT_PTR)IDCANCEL, hi, nullptr);
+    NONCLIENTMETRICSW nm = {};
+    nm.cbSize = sizeof(nm);
+    HFONT font = SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(nm), &nm, 0)
+                   ? CreateFontIndirectW(&nm.lfMessageFont) : nullptr;
+    if (font) for (HWND h : { label, button }) SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
+    ShowWindow(w, SW_SHOWNORMAL);
+    SetForegroundWindow(w);
+    SetTimer(w, 1, 100, nullptr);
+    std::thread worker([rel]() { result = Work(rel); });
+    MSG msg;
+    while (IsWindow(w) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+      if (!IsDialogMessageW(w, &msg)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+      }
+    }
+    if (IsWindow(w)) {
+      cancel = true;
+      DestroyWindow(w);
+      PostQuitMessage(0);
+    }
+    worker.join();
+    if (font) DeleteObject(font);
+    Result r = (Result)result.load();
+    if (cancel && r == DONE) {
+      DeleteFileW(preparedStaging.c_str());
+      preparedStaging.clear();
+      return CANCELLED;
+    }
+    return r;
+  }
+
+  static std::wstring PreparedStaging() { return preparedStaging; }
+}
+
+static std::wstring UpdateInstallErrorText(UpdateInstall::Result r) {
+  switch (r) {
+    case UpdateInstall::NO_CONNECTION: return UpdateNetErrorText(NET_NO_CONNECTION);
+    case UpdateInstall::BLOCKED: return UpdateNetErrorText(NET_BLOCKED);
+    case UpdateInstall::BAD_REPLY: return UpdateNetErrorText(NET_BAD_REPLY);
+    case UpdateInstall::NO_DISK: return UpdateNetErrorText(NET_NO_DISK);
+    case UpdateInstall::BAD_HASH:
+      return Tr(L"El archivo descargado no superó la comprobación SHA-256, así que no se ha instalado.",
+                L"The downloaded file failed the SHA-256 check, so it was not installed.");
+    case UpdateInstall::BAD_VERSION:
+      return Tr(L"El archivo descargado no corresponde a la versión esperada, así que no se ha instalado.",
+                L"The downloaded file does not match the expected version, so it was not installed.");
+    case UpdateInstall::STAGE_FAILED:
+      return Tr(L"No se pudo preparar la actualización en la carpeta de DiscordX. Comprueba que esa carpeta permita escribir.",
+                L"Could not prepare the update in DiscordX's folder. Check that the folder is writable.");
+    default:
+      return Tr(L"No se pudo instalar la actualización.", L"Could not install the update.");
+  }
+}
+
+static void UpdateInstalledVersionRegistry(const std::wstring &target, const std::wstring &version) {
+  if (version.empty()) return;
+  if (_wcsicmp(target.c_str(), GetInstalledExe().c_str()) != 0) return;
+  HKEY k = nullptr;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                    L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DiscordX",
+                    0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
+  RegSetValueExW(k, L"DisplayVersion", 0, REG_SZ, (const BYTE*)version.c_str(),
+                 (DWORD)((version.size() + 1) * sizeof(wchar_t)));
+  RegCloseKey(k);
+}
+
+static bool ApplyUpdateAndRestart(const std::wstring &staging, const std::wstring &version) {
+  g_updateApplyError.clear();
+  wchar_t self[MAX_PATH] = {};
+  if (!GetModuleFileNameW(nullptr, self, MAX_PATH)) {
+    g_updateApplyError = Tr(L"No se pudo preparar la actualización.", L"Could not prepare the update.");
+    DeleteFileW(staging.c_str());
+    return false;
+  }
+  std::wstring tmp = GetTempDirPath();
+  if (tmp.empty()) {
+    g_updateApplyError = Tr(L"No se pudo preparar la actualización.", L"Could not prepare the update.");
+    DeleteFileW(staging.c_str());
+    return false;
+  }
+  std::wstring helper = tmp + L"\\DiscordX-updater-" + std::to_wstring(GetCurrentProcessId()) +
+                        L"-" + std::to_wstring(GetTickCount64()) + L".exe";
+  if (!CopyFileW(self, helper.c_str(), FALSE)) {
+    DWORD err = GetLastError();
+    g_updateApplyError = std::wstring(Tr(L"No se pudo preparar el actualizador (error ",
+                                          L"Could not prepare the updater (error ")) +
+                           std::to_wstring(err) + L").";
+    DeleteFileW(staging.c_str());
+    LogRow("actualizacion", "no se pudo copiar el actualizador (error " + std::to_string(err) + ")");
+    return false;
+  }
+  std::wstring cmd = L"\"" + helper + L"\" --aplicar-actualizacion " +
+                     std::to_wstring(GetCurrentProcessId()) +
+                     L" \"" + self + L"\" \"" + staging + L"\" \"" + g_relaunchArgs +
+                     L"\" \"" + version + L"\"";
+  STARTUPINFOW si = {};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi = {};
+  if (!CreateProcessW(helper.c_str(), &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                      nullptr, tmp.c_str(), &si, &pi)) {
+    DWORD err = GetLastError();
+    DeleteFileW(helper.c_str());
+    DeleteFileW(staging.c_str());
+    g_updateApplyError = std::wstring(Tr(L"No se pudo iniciar el actualizador (error ",
+                                          L"Could not start the updater (error ")) +
+                           std::to_wstring(err) + L").";
+    LogRow("actualizacion", "no se pudo iniciar el actualizador (error " + std::to_string(err) + ")");
+    return false;
+  }
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  LogRow("actualizacion", "v" + WToUtf8(version) + " lista; reiniciando para instalarla");
+  return true;
+}
+
+static int RunUpdateHelper() {
+  int argc = 0;
+  LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  if (!argv || argc < 5) {
+    if (argv) LocalFree(argv);
+    return 1;
+  }
+  DWORD parentPid = (DWORD)wcstoul(argv[2], nullptr, 10);
+  std::wstring target = argv[3];
+  std::wstring staging = argv[4];
+  std::wstring extra = argc > 5 ? argv[5] : L"";
+  std::wstring version = argc > 6 ? argv[6] : L"";
+  LocalFree(argv);
+  HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, parentPid);
+  if (parent) {
+    WaitForSingleObject(parent, 15000);
+    CloseHandle(parent);
+  }
+  bool replaced = false;
+  DWORD lastErr = 0;
+  for (int i = 0; i < 100; i++) {
+    if (MoveFileExW(staging.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+      replaced = true;
+      break;
+    }
+    lastErr = GetLastError();
+    Sleep(100);
+  }
+  std::wstring dir = target;
+  size_t slash = dir.find_last_of(L"\\/");
+  if (slash != std::wstring::npos) dir.resize(slash); else dir.clear();
+  auto launch = [&](DWORD &errOut) -> bool {
+    std::wstring cmd = L"\"" + target + L"\"";
+    if (!extra.empty()) cmd += L" " + extra;
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(target.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr,
+                        dir.empty() ? nullptr : dir.c_str(), &si, &pi)) {
+      errOut = GetLastError();
+      return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    errOut = 0;
+    return true;
+  };
+  if (replaced) {
+    UpdateInstalledVersionRegistry(target, version);
+    LogRow("actualizacion", "instalada correctamente" +
+                                (version.empty() ? std::string() : " (v" + WToUtf8(version) + ")") +
+                                "; reiniciando DiscordX");
+    DWORD launchErr = 0;
+    if (!launch(launchErr)) {
+      LogRow("actualizacion", "no se pudo reiniciar DiscordX (error " + std::to_string(launchErr) + ")");
+      wchar_t msg[512] = {};
+      _snwprintf(msg, 512, Tr(L"DiscordX se actualizó, pero no se pudo reiniciar (error %lu).\n\nÁbrelo de nuevo.",
+                              L"DiscordX was updated, but it could not restart (error %lu).\n\nOpen it again."),
+                 (unsigned long)launchErr);
+      MessageBoxW(nullptr, msg, L"DiscordX", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    }
+  } else {
+    LogRow("actualizacion", "no se pudo reemplazar DiscordX.exe (error " + std::to_string(lastErr) + ")");
+    DeleteFileW(staging.c_str());
+    wchar_t msg[512] = {};
+    _snwprintf(msg, 512, Tr(L"No se pudo instalar la actualización (error %lu).\n\nDiscordX seguirá funcionando con la versión actual.",
+                            L"Could not install the update (error %lu).\n\nDiscordX will keep working with the current version."),
+               (unsigned long)lastErr);
+    MessageBoxW(nullptr, msg, L"DiscordX", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    DWORD launchErr = 0;
+    launch(launchErr);
+  }
+  wchar_t selfPath[MAX_PATH] = {};
+  if (GetModuleFileNameW(nullptr, selfPath, MAX_PATH))
+    MoveFileExW(selfPath, nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+  return replaced ? 0 : 1;
+}
+
+static bool ConfirmInstallUpdate(const UpdateRelease &rel) {
+  std::wstring msg = L"DiscordX v" + rel.version +
+                     Tr(L" está disponible.\nTienes la v", L" is available.\nYou have v") +
+                     GetAppVersion() + L".\n\n" +
+                     Tr(L"¿Descargar e instalar la actualización ahora? DiscordX se reiniciará al terminar.",
+                        L"Download and install the update now? DiscordX will restart when finished.");
+  return MessageBoxW(nullptr, msg.c_str(), L"DiscordX",
+                     MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES;
+}
+
+static void ShowUpdateBalloon(const UpdateRelease &rel) {
+  NOTIFYICONDATAW ni = g_nid;
+  ni.uFlags = NIF_INFO;
+  ni.dwInfoFlags = NIIF_INFO;
+  ni.uTimeout = 10000;
+  std::wstring title = Tr(L"Actualización disponible", L"Update available");
+  std::wstring text = L"DiscordX v" + rel.version +
+                      Tr(L" está disponible. Haz clic aquí para instalarla.",
+                         L" is available. Click here to install it.");
+  wcsncpy(ni.szInfoTitle, title.c_str(), 63);
+  ni.szInfoTitle[63] = 0;
+  wcsncpy(ni.szInfo, text.c_str(), 255);
+  ni.szInfo[255] = 0;
+  Shell_NotifyIconW(NIM_MODIFY, &ni);
+}
+
+static void PromptInstallUpdate(const UpdateRelease &rel) {
+  if (g_updateInstalling.exchange(true)) return;
+  g_updatePrefs.notifiedVersion = rel.version;
+  SaveUpdatePrefs();
+  bool exitNow = false;
+  if (ConfirmInstallUpdate(rel)) {
+    UpdateInstall::Result r = UpdateInstall::RunOnce(rel, false);
+    if (r == UpdateInstall::DONE) {
+      std::wstring staging = UpdateInstall::PreparedStaging();
+      if (ApplyUpdateAndRestart(staging, rel.version)) {
+        exitNow = true;
+        ShutdownAll("actualizar a v" + WToUtf8(rel.version));
+        Shell_NotifyIconW(NIM_DELETE, &g_nid);
+        PostQuitMessage(0);
+      } else {
+        MessageBoxW(nullptr, g_updateApplyError.c_str(), L"DiscordX",
+                    MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+      }
+    } else if (r != UpdateInstall::CANCELLED) {
+      LogRow("actualizacion", std::string("instalacion fallida: ") + UpdateInstall::NAMES[r]);
+      MessageBoxW(nullptr, UpdateInstallErrorText(r).c_str(), L"DiscordX",
+                  MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    }
+  }
+  if (!exitNow) g_updateInstalling = false;
+}
+
+static void StartUpdateCheck(bool manual, bool silent = false) {
+  bool expected = false;
+  if (!g_updateChecking.compare_exchange_strong(expected, true)) {
+    if (manual && !silent)
+      MessageBoxW(nullptr, Tr(L"Ya se están buscando actualizaciones.", L"Already checking for updates."),
+                  L"DiscordX", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+    return;
+  }
+  g_updatePrefs.lastCheck = (long long)std::time(nullptr);
+  SaveUpdatePrefs();
+  ScheduleNextUpdateCheck();
+  LogRow("actualizacion", "comprobando actualizaciones");
+  std::thread([manual, silent]() {
+    UpdateRelease rel;
+    UpdateNetResult nr = FetchLatestRelease(rel);
+    bool available = false;
+    if (nr == NET_OK) {
+      if (CompareVersions(rel.version, GetAppVersion()) > 0) {
+        available = true;
+        LogRow("actualizacion", "disponible v" + WToUtf8(rel.version) + " (tienes v" +
+                                    WToUtf8(GetAppVersion()) + ")");
+      } else {
+        LogRow("actualizacion", "sin actualizaciones (v" + WToUtf8(GetAppVersion()) + ")");
+      }
+    } else {
+      LogRow("actualizacion", std::string("error al comprobar: ") + NetResultName(nr));
+    }
+    UpdateState &st = UState();
+    {
+      std::lock_guard<std::mutex> lock(st.mx);
+      if (available) {
+        st.release = rel;
+        st.hasRelease = true;
+      } else if (nr == NET_OK) {
+        st.release = UpdateRelease();
+        st.hasRelease = false;
+      }
+      st.lastNet = nr;
+    }
+    g_updateChecking = false;
+    PostMessageW(g_hwnd, WM_UPDATE_EVENT,
+                 (WPARAM)(available ? 1 : (nr == NET_OK ? 0 : 2)),
+                 (LPARAM)((manual ? 1 : 0) | (silent ? 2 : 0)));
+  }).detach();
+}
+
+static void OnUpdateCheckDone(int outcome, bool manual, bool silent) {
+  if (outcome == 1) {
+    UpdateRelease rel;
+    if (!GetAvailableUpdate(rel)) return;
+    if (manual) {
+      if (!silent) PromptInstallUpdate(rel);
+    } else if (g_updatePrefs.notifiedVersion != rel.version) {
+      g_updatePrefs.notifiedVersion = rel.version;
+      SaveUpdatePrefs();
+      ShowUpdateBalloon(rel);
+    }
+  } else if (outcome == 0) {
+    if (manual && !silent) {
+      std::wstring msg = L"DiscordX v" + GetAppVersion() +
+                         Tr(L" ya es la última versión.", L" is already the latest version.");
+      MessageBoxW(nullptr, msg.c_str(), L"DiscordX",
+                  MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+    }
+  } else {
+    UpdateNetResult nr;
+    {
+      UpdateState &st = UState();
+      std::lock_guard<std::mutex> lock(st.mx);
+      nr = st.lastNet;
+    }
+    if (manual && !silent) {
+      std::wstring msg = std::wstring(Tr(L"No se pudo comprobar si hay actualizaciones.\n\n",
+                                         L"Could not check for updates.\n\n")) +
+                         UpdateNetErrorText(nr);
+      MessageBoxW(nullptr, msg.c_str(), L"DiscordX",
+                  MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    }
+  }
+}
+
+static void InitUpdateSystem() {
+  LoadUpdatePrefs();
+  wchar_t self[MAX_PATH] = {};
+  if (GetModuleFileNameW(nullptr, self, MAX_PATH))
+    DeleteFileW((std::wstring(self) + L".new").c_str());
+  CleanupStaleUpdateFiles();
+  ScheduleNextUpdateCheck();
+  SetTimer(g_hwnd, TIMER_TEMP_CLEANUP, 12000, nullptr);
+}
+
+static int RunUpdateCli(bool checkOnly, bool silent) {
+  UpdateRelease rel;
+  UpdateNetResult nr = FetchLatestRelease(rel);
+  if (nr != NET_OK) {
+    LogRow("actualizacion", std::string("error al comprobar: ") + NetResultName(nr));
+    if (!silent) {
+      std::wstring msg = std::wstring(Tr(L"No se pudo comprobar si hay actualizaciones.\n\n",
+                                         L"Could not check for updates.\n\n")) +
+                         UpdateNetErrorText(nr);
+      MessageBoxW(nullptr, msg.c_str(), L"DiscordX",
+                  MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    }
+    return 1;
+  }
+  if (CompareVersions(rel.version, GetAppVersion()) <= 0) {
+    LogRow("actualizacion", "sin actualizaciones (v" + WToUtf8(GetAppVersion()) + ")");
+    if (!silent) {
+      std::wstring msg = L"DiscordX v" + GetAppVersion() +
+                         Tr(L" ya es la última versión.", L" is already the latest version.");
+      MessageBoxW(nullptr, msg.c_str(), L"DiscordX",
+                  MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+    }
+    return 0;
+  }
+  LogRow("actualizacion", "disponible v" + WToUtf8(rel.version) + " (tienes v" +
+                              WToUtf8(GetAppVersion()) + ")");
+  if (checkOnly) {
+    if (!silent) {
+      std::wstring msg = L"DiscordX v" + rel.version +
+                         Tr(L" está disponible.\nTienes la v", L" is available.\nYou have v") +
+                         GetAppVersion() + L".";
+      MessageBoxW(nullptr, msg.c_str(), L"DiscordX",
+                  MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+    }
+    return 0;
+  }
+  if (!silent && !ConfirmInstallUpdate(rel)) return 0;
+  UpdateInstall::Result r = UpdateInstall::RunOnce(rel, silent);
+  if (r != UpdateInstall::DONE) {
+    if (r != UpdateInstall::CANCELLED) {
+      LogRow("actualizacion", std::string("instalacion fallida: ") + UpdateInstall::NAMES[r]);
+      if (!silent)
+        MessageBoxW(nullptr, UpdateInstallErrorText(r).c_str(), L"DiscordX",
+                    MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    }
+    return r == UpdateInstall::CANCELLED ? 0 : 1;
+  }
+  std::wstring staging = UpdateInstall::PreparedStaging();
+  if (!ApplyUpdateAndRestart(staging, rel.version)) {
+    if (!silent)
+      MessageBoxW(nullptr, g_updateApplyError.c_str(), L"DiscordX",
+                  MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    return 1;
+  }
+  return 0;
+}
+
 static void ShowMonitor() {
   DWORD load = 0; double avail = 0, total = 0;
   GetSystemMemory(load, avail, total);
@@ -2743,6 +4168,27 @@ static void ShowTrayMenu(HWND hwnd) {
   AppendMenuW(m, MF_STRING, IDM_DISK_OPT, Tr(L"Optimizar caches frias de disco", L"Optimize cold disk caches"));
   AppendMenuW(m, MF_STRING, IDM_OPEN_LOG, Tr(L"Abrir registro DXA (CSV)", L"Open DXA log (CSV)"));
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+  UpdateRelease available;
+  const bool hasUpdate = GetAvailableUpdate(available);
+  const bool checking = g_updateChecking.load();
+  std::wstring updateLabel;
+  if (g_updateInstalling) {
+    updateLabel = Tr(L"Instalando actualización...", L"Installing update...");
+  } else if (hasUpdate) {
+    updateLabel = std::wstring(Tr(L"Instalar actualización v", L"Install update v")) + available.version;
+  } else if (checking) {
+    updateLabel = Tr(L"Buscando actualizaciones...", L"Checking for updates...");
+  } else {
+    updateLabel = Tr(L"Buscar actualizaciones", L"Check for updates");
+  }
+  UINT updateFlags = MF_STRING;
+  if (g_updateInstalling || (checking && !hasUpdate)) updateFlags |= MF_GRAYED;
+  AppendMenuW(m, updateFlags, IDM_CHECK_UPDATE, updateLabel.c_str());
+  if (hasUpdate && !available.htmlUrl.empty())
+    AppendMenuW(m, MF_STRING, IDM_UPDATE_NOTES, Tr(L"Ver novedades de la actualización", L"View release notes"));
+  AppendMenuW(m, MF_STRING | (g_updatePrefs.autoCheck ? MF_CHECKED : 0), IDM_AUTO_UPDATE,
+              Tr(L"Buscar actualizaciones automáticamente", L"Check for updates automatically"));
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
   HMENU lang = CreatePopupMenu();
   AppendMenuW(lang, MF_STRING | (!g_english ? MF_CHECKED : 0), IDM_LANG_ES, L"Español");
   AppendMenuW(lang, MF_STRING | (g_english ? MF_CHECKED : 0), IDM_LANG_EN, L"English");
@@ -2762,10 +4208,22 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
     case WM_TIMER:
       if (wp == TIMER_DXA) DxaTick();
+      else if (wp == TIMER_UPDATE) { KillTimer(hwnd, TIMER_UPDATE); StartUpdateCheck(false); }
+      else if (wp == TIMER_TEMP_CLEANUP) { KillTimer(hwnd, TIMER_TEMP_CLEANUP); CleanupStaleUpdateFiles(); }
       return 0;
     case WM_TRAYICON:
       if (lp == WM_LBUTTONUP) LaunchOfficialDiscord(false);
       else if (lp == WM_RBUTTONUP) ShowTrayMenu(hwnd);
+      else if (lp == NIN_BALLOONUSERCLICK) {
+        UpdateRelease rel;
+        if (GetAvailableUpdate(rel)) PromptInstallUpdate(rel);
+      }
+      return 0;
+    case WM_UPDATE_COMMAND:
+      StartUpdateCheck(true);
+      return 0;
+    case WM_UPDATE_EVENT:
+      OnUpdateCheckDone((int)wp, (lp & 1) != 0, (lp & 2) != 0);
       return 0;
     case WM_COMMAND:
       switch (LOWORD(wp)) {
@@ -2774,6 +4232,23 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case IDM_MONITOR: ShowMonitor(); break;
         case IDM_LANG_ES: SetLanguage(false); break;
         case IDM_LANG_EN: SetLanguage(true); break;
+        case IDM_CHECK_UPDATE: {
+          UpdateRelease rel;
+          if (GetAvailableUpdate(rel)) PromptInstallUpdate(rel);
+          else StartUpdateCheck(true);
+          break;
+        }
+        case IDM_AUTO_UPDATE:
+          g_updatePrefs.autoCheck = !g_updatePrefs.autoCheck;
+          SaveUpdatePrefs();
+          ScheduleNextUpdateCheck();
+          break;
+        case IDM_UPDATE_NOTES: {
+          UpdateRelease rel;
+          if (GetAvailableUpdate(rel) && !rel.htmlUrl.empty())
+            ShellExecuteW(nullptr, L"open", rel.htmlUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+          break;
+        }
         case IDM_TOGGLE_DXA:
           g_dxaEnabled = !g_dxaEnabled;
           if (!g_dxaEnabled) ResetAllDiscordPolicies();
@@ -2823,13 +4298,28 @@ static bool AskRunningInstanceToOpen() {
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmd, int) {
   std::string cmd = lpCmd ? lpCmd : "";
+  LoadLanguage(cmd);
+  if (cmd.find("--aplicar-actualizacion") != std::string::npos) return RunUpdateHelper();
   bool startHidden = cmd.find("--hidden") != std::string::npos;
   bool doInstall = cmd.find("--instalar") != std::string::npos;
   const bool doUninstall = cmd.find("--desinstalar") != std::string::npos;
   const bool portable = cmd.find("--portable") != std::string::npos;
   const bool silent = cmd.find("--silent") != std::string::npos;
+  const bool doUpdate = cmd.find("--actualizar") != std::string::npos || cmd.find("--update") != std::string::npos;
+  const bool doCheckUpdate = cmd.find("--comprobar-actualizacion") != std::string::npos ||
+                             cmd.find("--check-update") != std::string::npos;
+  g_startHidden = startHidden;
   g_singleAppCoupled = !startHidden;
-  LoadLanguage(cmd);
+  g_relaunchArgs.clear();
+  auto addRelaunch = [&](const wchar_t *arg) {
+    if (!g_relaunchArgs.empty()) g_relaunchArgs += L" ";
+    g_relaunchArgs += arg;
+  };
+  if (startHidden) addRelaunch(L"--hidden");
+  if (portable) addRelaunch(L"--portable");
+  if (cmd.find("--no-wincomp") != std::string::npos) addRelaunch(L"--no-wincomp");
+  if (cmd.find("--lang=en") != std::string::npos) addRelaunch(L"--lang=en");
+  else if (cmd.find("--lang=es") != std::string::npos) addRelaunch(L"--lang=es");
 
   if (cmd.find("--version") != std::string::npos) {
     const std::wstring version = GetAppVersion();
@@ -2845,6 +4335,18 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmd, int) {
     UninstallSelf(!silent);
     CoUninitialize();
     return 0;
+  }
+
+  if (doUpdate || doCheckUpdate) {
+    if (doUpdate) {
+      if (HWND w = FindWindowW(L"DiscordXNativeClass", nullptr)) {
+        if (PostMessageW(w, WM_UPDATE_COMMAND, 0, 0)) return 0;
+      }
+    }
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const int rc = RunUpdateCli(doCheckUpdate, silent);
+    CoUninitialize();
+    return rc;
   }
 
   bool installThenRun = false;
@@ -2935,6 +4437,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmd, int) {
                                0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
   g_evHookMin = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, nullptr, DiscordWinEvent,
                                 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+  InitUpdateSystem();
   PinDxaToOneCore();
   SetTimer(g_hwnd, TIMER_DXA, 1, nullptr);
   EmptyWorkingSet(GetCurrentProcess());

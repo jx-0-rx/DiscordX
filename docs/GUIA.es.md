@@ -14,6 +14,22 @@ El icono rojo junto al reloj tiene el resto: ver cuánta memoria usa, pausar DXA
 
 **Windows puede mostrar un aviso** la primera vez, porque el programa no está firmado. Puedes [comprobar la descarga](../SECURITY.es.md#comprobar-la-descarga) o [compilarlo tú](#compilarlo).
 
+## Actualizaciones
+
+DiscordX busca en GitHub una versión más nueva aproximadamente una vez al día (los primeros 15 segundos tras arrancar y después cada 24 horas). Si la hay, aparece un aviso y la bandeja muestra **Instalar actualización vX.Y.Z** y **Ver novedades de la actualización**. También puedes usar **Buscar actualizaciones** cuando quieras, o **Buscar actualizaciones automáticamente** para activar o desactivar la comprobación automática.
+
+Desde una terminal puedes usar:
+
+- `DiscordX.exe --actualizar` (o `--update`): comprueba y, si hay una versión más nueva, ofrece instalarla y reiniciar DiscordX. Si DiscordX ya está abierto, se le pide a la instancia abierta que lo haga.
+- `DiscordX.exe --comprobar-actualizacion` (o `--check-update`): solo comprueba y muestra el resultado.
+- Añade `--silent` a cualquiera de las dos para no mostrar mensajes.
+
+Al instalar una actualización, DiscordX descarga `DiscordX.exe` y `SHA256SUMS.txt` de la última release de GitHub por HTTPS. Comprueba el SHA-256 con `SHA256SUMS.txt` (y con el digest del asset de GitHub si está presente) y verifica que el ejecutable descargado sea `DiscordX` con la versión esperada. Solo entonces copia el archivo junto al ejecutable actual, inicia un pequeño ayudante en `%TEMP%`, se cierra, reemplaza `DiscordX.exe` y vuelve a abrir DiscordX. Si algo falla, se conserva la versión actual.
+
+- La comprobación automática solo contacta con `api.github.com`; no envía datos de uso. La elección y la última comprobación se guardan en `%APPDATA%\DiscordX\update.txt`.
+- Las actualizaciones funcionan tanto en la versión instalada como en la portable, siempre que la carpeta de DiscordX permita escribir. En la versión instalada también se actualiza la versión que muestra la lista de aplicaciones instaladas de Windows.
+- Al reiniciar tras una actualización se conservan `--hidden`, `--portable`, `--no-wincomp` y el idioma.
+
 ## Preguntas
 
 **¿Por qué no instala Discord?**
@@ -29,7 +45,7 @@ No podemos garantizar que no. DiscordX no es un producto de Discord.
 Sí. DiscordX abre su propia instancia con datos separados; el Discord oficial usa los suyos y DXA no lo toca. Puedes tener las dos abiertas.
 
 **¿Envía datos?**
-No. Lo que aprende y sus registros se quedan en `%APPDATA%\DiscordX`.
+No envía datos de uso. Lo que aprende y sus registros se quedan en `%APPDATA%\DiscordX`. Si la actualización automática está activada, contacta con `api.github.com` una vez al día para comprobar la última versión; puedes desactivarlo en la bandeja.
 
 **¿En qué idioma está?**
 En español e inglés. Detecta el idioma de Windows; cámbialo en la bandeja (**Idioma / Language**) o con `--lang=es` / `--lang=en`.
